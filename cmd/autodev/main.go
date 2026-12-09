@@ -30,11 +30,10 @@ Use --approve-for-me as a prefix to use native Codex automatic approval review.
 Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
 
 const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
-  agent start worker --task NAME --prompt TEXT [--base COMMIT] [--model NAME] [--effort LEVEL]
-  agent start reviewer --for WORKER_RUN --prompt TEXT [--image FILE]
-  agent resume WORKER_RUN --prompt TEXT [--fix | --remedy REASON]
-  agent resume REVIEWER_RUN --for CORRECTED_WORKER_RUN --prompt TEXT
-  agent start worker --task NAME --prompt TEXT [--fix | --remedy REASON]   new Codex thread on the same task
+  agent start worker --task NAME --prompt TEXT [--base COMMIT] [--fix | --remedy REASON] [--model NAME] [--effort LEVEL]
+  agent start reviewer --for WORKER_RUN --prompt TEXT [--image FILE] [--model NAME] [--effort LEVEL]
+  agent resume WORKER_RUN --prompt TEXT [--fix | --remedy REASON] [--model NAME] [--effort LEVEL]
+  agent resume REVIEWER_RUN --prompt TEXT [--for CORRECTED_WORKER_RUN] [--model NAME] [--effort LEVEL]
   agent status [RUN]
   agent result RUN
   agent capture RUN [--commit-message MESSAGE -- PATH...]
@@ -53,8 +52,10 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
   desktop revoke
 Use --file FILE instead of --prompt to read an ordinary task file.
+Omitted --model and --effort use Codex defaults on start and inherit the respective previous settings on resume.
+Use agent start worker with the same --task to start a new Codex thread on that task.
 For a review retry on the same target, omit --for. For standalone integration review use
-  agent start reviewer --head COMMIT --base COMMIT --prompt TEXT.
+  agent start reviewer --head COMMIT --base COMMIT --prompt TEXT [--model NAME] [--effort LEVEL]
 Use your native approval mechanism when an operation needs access outside the
 current Codex sandbox. Never start approval-dependent operations from a Worker.`
 
