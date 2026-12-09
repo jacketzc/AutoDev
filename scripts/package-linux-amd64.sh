@@ -9,13 +9,14 @@ if [[ $# -ne 1 || ! "$version" =~ ^v$number\.$number\.$number$ ]]; then
 fi
 
 cd -- "$(dirname -- "$0")/.."
+umask 022
 mkdir -p dist
 stage=$(mktemp -d dist/.package-linux-amd64.XXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 
-GOENV=off GOFLAGS= GOEXPERIMENT= GOWORK=off GOTOOLCHAIN=local \
-  GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 \
-  go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$stage/autodev" ./cmd/autodev
+export GOENV=off GOFLAGS= GOEXPERIMENT= GOWORK=off GOTOOLCHAIN=local
+export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0
+go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$stage/autodev" ./cmd/autodev
 
 actual_version=$("$stage/autodev" --version)
 if [[ "$actual_version" != "autodev $version" ]]; then
@@ -23,12 +24,51 @@ if [[ "$actual_version" != "autodev $version" ]]; then
   exit 1
 fi
 
-archive="autodev-$version-linux-amd64.tar.gz"
+module_dir() {
+  local dir
+  dir=$(go list -mod=readonly -m -f "{{if and (eq .Version \"$2\") (not .Replace)}}{{.Dir}}{{end}}" "$1") || return
+  if [[ -z "$dir" ]]; then
+    printf 'Expected downloaded module %s at %s\n' "$1" "$2" >&2
+    return 1
+  fi
+  printf '%s\n' "$dir"
+}
+
+append_notice() {
+  local component=$1 file=$2
+  if [[ ! -s "$file" ]]; then
+    printf 'Missing notice for %s at %s\n' "$component" "$file" >&2
+    return 1
+  fi
+  printf '=== %s / %s ===\n\n' "$component" "${file##*/}"
+  cat -- "$file"
+  printf '\n\n'
+}
+
+toml=github.com/BurntSushi/toml
+toml_version=v1.4.0
+sys=golang.org/x/sys
+sys_version=v0.30.0
+toml_dir=$(module_dir "$toml" "$toml_version")
+sys_dir=$(module_dir "$sys" "$sys_version")
+go_root=$(go env GOROOT)
+go_version=$(go env GOVERSION)
+notices=THIRD_PARTY_NOTICES.txt
+{
+  append_notice "$toml $toml_version" "$toml_dir/COPYING"
+  append_notice "$sys $sys_version" "$sys_dir/LICENSE"
+  append_notice "$sys $sys_version" "$sys_dir/PATENTS"
+  append_notice "$go_version toolchain" "$go_root/LICENSE"
+  append_notice "$go_version toolchain" "$go_root/PATENTS"
+} > "$stage/$notices"
+
+archive=autodev-linux-amd64.tar.gz
 (
   cd -- "$stage"
-  LC_ALL=C tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0755 \
-    -cf - autodev | gzip -n -9 > "$archive"
-  sha256sum "$archive" > "$archive.sha256"
+  LC_ALL=C tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -cf - autodev "$notices" | gzip -n -9 > "$archive"
+  tar -xOzf "$archive" "$notices" | cmp - "$notices"
+  sha256sum "$archive" > SHA256SUMS
 )
-mv -- "$stage/$archive" "$stage/$archive.sha256" dist/
-printf '%s\n' "dist/$archive" "dist/$archive.sha256"
+mv -- "$stage/$archive" "$stage/SHA256SUMS" dist/
+printf '%s\n' "dist/$archive" dist/SHA256SUMS

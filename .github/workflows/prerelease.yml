@@ -44,16 +44,16 @@ jobs:
         shell: bash
         run: |
           scripts/package-linux-amd64.sh "$RELEASE_VERSION"
-          archive="autodev-$RELEASE_VERSION-linux-amd64.tar.gz"
-          (cd dist && sha256sum -c "$archive.sha256")
-          tar -xzf "dist/$archive" -C dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          tar -xzf dist/autodev-linux-amd64.tar.gz -C dist autodev THIRD_PARTY_NOTICES.txt
+          test -s dist/THIRD_PARTY_NOTICES.txt
           python3 tests/smoke.py ./dist/autodev
       - uses: actions/upload-artifact@v4
         with:
           name: linux-amd64-prerelease
           path: |
-            dist/autodev-${{ inputs.version }}-linux-amd64.tar.gz
-            dist/autodev-${{ inputs.version }}-linux-amd64.tar.gz.sha256
+            dist/autodev-linux-amd64.tar.gz
+            dist/SHA256SUMS
             docs/RELEASE_NOTES.md
           if-no-files-found: error
 
@@ -74,8 +74,7 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          archive="autodev-$RELEASE_VERSION-linux-amd64.tar.gz"
-          (cd dist && sha256sum -c "$archive.sha256")
+          (cd dist && sha256sum -c SHA256SUMS)
 
           tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_VERSION" --jq '[.object.type, .object.sha] | @tsv')
           read -r kind sha <<< "$tag"
@@ -88,6 +87,6 @@ jobs:
             exit 1
           fi
 
-          gh release create "$RELEASE_VERSION" "dist/$archive" "dist/$archive.sha256" \
+          gh release create "$RELEASE_VERSION" dist/autodev-linux-amd64.tar.gz dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "AutoDev $RELEASE_VERSION" --notes-file docs/RELEASE_NOTES.md
