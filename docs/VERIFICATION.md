@@ -78,3 +78,9 @@ scripts/package-linux-amd64.sh v0.1.0
 
 - 提交 `19044690930a37e2624a5ebd359b45d66ebccc9d` 在 `main` 推送后通过 Go 测试、静态检查、Linux amd64 构建及冒烟测试。 [GitHub CI](https://github.com/jacketzc/AutoDev/actions/runs/48274266514)
 - 同一提交经手动预发布工作流打包、校验、冒烟测试并发布。重新下载公开归档后，SHA256 校验通过，归档与本地验收产物逐字节一致，解包后二进制报告 `autodev v0.1.0`。 [Prerelease 工作流](https://github.com/jacketzc/AutoDev/actions/runs/48274277288) · [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
+
+## 公开化收尾的本地验证
+
+- 使用 Linux x86-64（内核 7.0.0-44-generic）、Git 2.53.0、Go 1.23.12 和真实 Codex CLI 0.174.0，在临时 Git 项目通过 tmux 的原生 PTY 验证。窗口从 100×30 调整为 76×24 后，TUI 正常重排并完成一次交互。使用 `/exit` 正常退出时显示原生 `codex resume` 和 AutoDev 的恢复命令。通过后者恢复时，同一线程中的交互仍可见。
+- 向核对过身份的临时 Codex 子进程发送 SIGTERM 后，AutoDev 显示会话恢复命令，报告子进程终止并以状态 1 退出。原生 Codex 未输出退出页脚，PTY 仍显示部分 TUI 残留。隔离冒烟测试另验证了子进程返回 0 或非零退出码时，已写出的原生页脚原样保留，AutoDev 均追加恢复命令。
+- 复查既有演示 GIF 的全部 10 个画面，关键阶段文字可读，未见账号、凭据或业务数据。保留原 GIF 和双语首页的四张原图。
