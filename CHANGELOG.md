@@ -2,6 +2,9 @@
 
 ## Unreleased / 尚未发布
 
+- Adopted the MIT license and included it in the Linux amd64 archive.
+- 采用 MIT 许可证，并随 Linux amd64 归档分发。
+
 - Recorded a live Codex demo with parallel Workers, independent review, integration, and a tested local candidate.
 - Added Push and Pull Request CI plus reproducible Linux amd64 packaging and a manual prerelease workflow.
 - 录制真实 Codex 演示，展示并行 Worker、独立审查、集成及本地候选测试。

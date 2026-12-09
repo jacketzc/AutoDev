@@ -1,4 +1,4 @@
-# License audit and candidate recommendation
+# License audit
 
 ## Repository reviewed
 
@@ -15,8 +15,6 @@ The pinned modules below are recorded in `go.mod` and `go.sum`. Both appear in t
 | Go runtime and standard library | Go toolchain `LICENSE` and `PATENTS` | Include applicable notices from the toolchain used for the distributed binary. Review the final linked packages for any additional component-specific notices. |
 | Git and Codex CLI | Invoked as external executables | Confirm their executables and assets are absent from the final package when checking its contents. |
 
-## Candidate for maintainer approval
+## Project license
 
-**Proposal pending approval: MIT.** The MIT license would allow permissive reuse and require retaining the copyright and permission notices. Adoption requires explicit approval from the rights holders and confirmation of the copyright notice. The repository's licensing status remains undecided. Applicable third-party notices must accompany distributions as their terms require. [MIT license text](https://opensource.org/license/mit)
-
-The local candidate and test evidence can support maintainer review. Before any public source or binary distribution, confirm authorization for that distribution and inspect the exact package for notices, bundled components, demo provenance, and sensitive material.
+The maintainer approved MIT on 2026-12-09. The release archive includes the project license and the applicable third-party notices. [Project license](../LICENSE)

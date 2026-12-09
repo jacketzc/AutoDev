@@ -62,11 +62,14 @@ notices=THIRD_PARTY_NOTICES.txt
   append_notice "$go_version toolchain" "$go_root/PATENTS"
 } > "$stage/$notices"
 
+cp -- LICENSE "$stage/LICENSE"
+
 archive=autodev-linux-amd64.tar.gz
 (
   cd -- "$stage"
   LC_ALL=C tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner \
-    -cf - autodev "$notices" | gzip -n -9 > "$archive"
+    -cf - autodev LICENSE "$notices" | gzip -n -9 > "$archive"
+  tar -xOzf "$archive" LICENSE | cmp - LICENSE
   tar -xOzf "$archive" "$notices" | cmp - "$notices"
   sha256sum "$archive" > SHA256SUMS
 )

@@ -45,7 +45,8 @@ jobs:
         run: |
           scripts/package-linux-amd64.sh "$RELEASE_VERSION"
           (cd dist && sha256sum -c SHA256SUMS)
-          tar -xzf dist/autodev-linux-amd64.tar.gz -C dist autodev THIRD_PARTY_NOTICES.txt
+          tar -xzf dist/autodev-linux-amd64.tar.gz -C dist autodev LICENSE THIRD_PARTY_NOTICES.txt
+          cmp LICENSE dist/LICENSE
           test -s dist/THIRD_PARTY_NOTICES.txt
           python3 tests/smoke.py ./dist/autodev
       - uses: actions/upload-artifact@v4

@@ -7,7 +7,7 @@
 
 预发布包面向 Linux x86-64。运行环境需要 Linux 5.3 或更新版本及 pidfd 支持，以及可从 `PATH` 调用的 Git 和已登录的 Codex CLI。已有真实 Codex 验证及待验证范围见 [验证记录](VERIFICATION.md)。
 
-下载 `autodev-linux-amd64.tar.gz` 和 `SHA256SUMS`，在两份文件所在目录核对并解包。归档包含 `autodev` 和 `THIRD_PARTY_NOTICES.txt`，后者收录依赖模块与 Go 工具链的许可和专利文本。
+下载 `autodev-linux-amd64.tar.gz` 和 `SHA256SUMS`，在两份文件所在目录核对并解包。归档包含 `autodev`、项目的 MIT 许可文件 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。第三方声明收录依赖模块与 Go 工具链的许可和专利文本。
 
 ```sh
 sha256sum -c SHA256SUMS

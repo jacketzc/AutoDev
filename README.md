@@ -5,6 +5,7 @@
 **Local multi-agent development with Codex.**
 
 ![Platform: Linux amd64 candidate](https://img.shields.io/badge/platform-Linux_amd64-blue)
+[![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
 ![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)
