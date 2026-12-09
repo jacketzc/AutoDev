@@ -66,11 +66,22 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     tree=sessions/first/"integration"
     assert (tree/"README").read_text()=="base\n"
     assert (repo/"README").read_text()=="user draft\n" and not (tree/"untracked").exists()
-    resumed = subprocess.run([str(binary), "resume", first], cwd=repo, env=env,
-                             text=True, capture_output=True, timeout=25, check=True)
-    assert resumed.stdout == "Token usage: total=2 input=0 output=2\n", resumed.stdout
-    assert f"To continue with AutoDev, run:\n  autodev resume {first}\n" in resumed.stderr
-    assert trace.read_text().splitlines()[-1]==json.loads((sessions/first/"state.json").read_text())["Proxy"]
+    thread = json.loads((sessions/first/"state.json").read_text())["Proxy"]
+    native_output = (
+        "Token usage: total=2 input=0 output=2\n"
+        "To continue this session, run:\n"
+        f"  \x1b[36mcodex resume {thread}\x1b[39m\n"
+        f"Or run \x1b[36mcodex resume\x1b[39m and select AutoDev {first}.\n"
+    ).encode()
+    resume_hint = f"\nTo continue with AutoDev, run:\n  autodev resume {first}\n".encode()
+    for child_exit, status, error in [(0, 0, b""), (4, 1, b"autodev: exit status 4\n")]:
+        resumed = subprocess.run([str(binary), "resume", first], cwd=repo,
+                                 env=dict(env, AUTODEV_TEST_PROXY_EXIT_CODE=str(child_exit)),
+                                 capture_output=True, timeout=25)
+        assert resumed.returncode == status, resumed
+        assert resumed.stdout == native_output, resumed.stdout
+        assert resumed.stderr == resume_hint + error, resumed.stderr
+        assert trace.read_text().splitlines()[-1] == thread
 
     # Race workers from different sessions, then lower the shared limit with
     # higher-numbered/other-project leases still running.

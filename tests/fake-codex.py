@@ -32,6 +32,7 @@ elif args[0] == "resume":
     print("To continue this session, run:")
     print(f"  \x1b[36mcodex resume {args[-1]}\x1b[39m")
     print(f"Or run \x1b[36mcodex resume\x1b[39m and select AutoDev {os.environ['AUTODEV_SESSION']}.")
+    sys.exit(int(os.getenv("AUTODEV_TEST_PROXY_EXIT_CODE", "0")))
 elif args[0] == "exec":
     prompt = sys.stdin.read()
     thread = args[-2] if args[1] == "resume" else str(uuid.uuid4())
