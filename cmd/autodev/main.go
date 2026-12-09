@@ -32,11 +32,13 @@ Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
 const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   agent start worker --task NAME --prompt TEXT [--base COMMIT] [--model NAME] [--effort LEVEL]
   agent start reviewer --for WORKER_RUN --prompt TEXT [--image FILE]
-  agent resume RUN --prompt TEXT [--fix | --remedy REASON]
+  agent resume WORKER_RUN --prompt TEXT [--fix | --remedy REASON]
+  agent resume REVIEWER_RUN --for CORRECTED_WORKER_RUN --prompt TEXT
   agent start worker --task NAME --prompt TEXT [--fix | --remedy REASON]   new Codex thread on the same task
   agent status [RUN]
   agent result RUN
-  agent capture RUN                 record an explicit Proxy commit in the worker tree
+  agent capture RUN [--commit-message MESSAGE -- PATH...]
+                                     record the worker commit, or commit explicit paths and record it
   agent wait [--any] [--timeout 15m] RUN...
   agent stop RUN
   git integrate --from WORKER_RUN [--review REVIEW_RUN | --reason EVIDENCE]
@@ -51,7 +53,7 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
   desktop revoke
 Use --file FILE instead of --prompt to read an ordinary task file.
-For Reviewer specify an exact worker run. For standalone integration review use
+For a review retry on the same target, omit --for. For standalone integration review use
   agent start reviewer --head COMMIT --base COMMIT --prompt TEXT.
 Use your native approval mechanism when an operation needs access outside the
 current Codex sandbox. Never start approval-dependent operations from a Worker.`

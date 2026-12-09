@@ -286,14 +286,21 @@ func previews(dir string, s Session, args []string) error {
 		if err != nil {
 			return err
 		}
-		current, err := head(integration(dir))
+		tree := integration(dir)
+		if err := verifyTree(s.Project, tree); err != nil {
+			return err
+		}
+		if err := cleanTree(tree); err != nil {
+			return err
+		}
+		current, err := head(tree)
 		if err != nil {
 			return err
 		}
 		if r.WorkspaceSource && current != r.Head {
 			return errors.New("source revision changed; prepare an explicit new candidate")
 		}
-		if _, err := resolveCommand(integration(dir), r.Args[0]); err != nil {
+		if _, err := resolveCommand(tree, r.Args[0]); err != nil {
 			return err
 		}
 		if err := stopRun(dir, r, "restart"); err != nil {

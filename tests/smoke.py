@@ -115,6 +115,36 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             cli("agent","stop",hold,session=session)
             assert wait(session,hold)["Result"]["Stopped"]
 
+    handoff=start(third,"handoff","NO_COMMIT")
+    dirty=wait(third,handoff)
+    assert dirty["Result"]["Dirty"] and dirty["Result"]["Head"]==dirty["Base"]
+    worktree=Path(dirty["Tree"])
+    (worktree/"local-note").write_text("keep this uncommitted")
+    error=invoke("agent","capture",handoff,"--commit-message","bad scope","--","../outside",session=third,ok=False)
+    assert "path inside" in error
+    captured=cli("agent","capture",handoff,"--commit-message","capture worker outcome","--","handoff.txt",session=third)
+    assert captured["captured"]==git("rev-parse","HEAD",cwd=worktree)
+    assert git("diff-tree","--no-commit-id","--name-only","-r","HEAD",cwd=worktree)=="handoff.txt"
+    assert (worktree/"local-note").read_text()=="keep this uncommitted"
+    invoke("agent","capture",handoff,"--commit-message","should not commit twice","--","local-note",session=third,ok=False)
+
+    limited=start(third,"limited","FIRST_DEFECT")
+    wait(third,limited)
+    for step in ("SECOND_DEFECT","THIRD_DEFECT"):
+        limited=cli("agent","resume",limited,"--fix","--prompt",step,session=third)["id"]
+        wait(third,limited)
+    error=invoke("agent","resume",limited,"--fix","--prompt","should be blocked",session=third,ok=False)
+    assert "exhausted" in error
+    limited=cli("agent","resume",limited,"--remedy","try a different root cause","--prompt","STILL_DEFECTIVE",session=third)["id"]
+    remaining=wait(third,limited)
+    error=invoke("agent","resume",limited,"--remedy","another approach","--prompt","should be blocked",session=third,ok=False)
+    assert "already been used" in error
+    assert (Path(remaining["Tree"])/"limited.txt").read_text()=="STILL_DEFECTIVE\n"
+    assert not (sessions/third/"integration/limited.txt").exists()
+    unrelated=start(third,"unrelated","PASSING")
+    wait(third,unrelated)
+    cli("git","integrate","--from",unrelated,"--reason","independent verified fixture",session=third)
+
     worker=start(first,"feature","INCORRECT")
     assert wait(first,worker)["Result"]["Turn"]=="turn.completed"
     bad=cli("agent","start","reviewer","--for",worker,"--prompt","KNOWN_DEFECT",session=first)["id"]
@@ -123,6 +153,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     fixed=cli("agent","resume",worker,"--fix","--prompt","CORRECT",session=first)["id"]
     observed=wait(first,fixed)
     assert observed["Round"]==1 and observed["Resume"]==observed["Result"]["Thread"]
+    assert "CORRECTED_WORKER_RUN" in invoke("agent","resume",bad,"--head","HEAD","--prompt","ambiguous",session=first,ok=False)
     challenged=cli("agent","resume",bad,"--for",fixed,"--prompt","BROKEN_REPORT",session=first)["id"]
     invalid=wait(first,challenged)
     assert not invalid["Result"]["Review"] and "unavailable" in invalid["Result"]["Issue"]
@@ -145,6 +176,14 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     preview=cli("preview","start","--artifact","--","sh","-c","printf ready; sleep 18",session=first)["id"]
     cli("git","integrate","--from",dependent,"--reason","fixture verified",session=first)
     assert cli("preview","status",preview,session=first)["execution"]["Head"]==integrated
+    (tree/"preview-draft").write_text("untracked preflight failure")
+    error=invoke("preview","restart",preview,session=first,ok=False)
+    assert "uncommitted" in error
+    assert cli("preview","status",preview,session=first)["execution"]["Status"]=="running"
+    (tree/"preview-draft").unlink()
+    bad_candidate=cli("preview","start","--artifact","--","sh","-c","exit 42",session=first)["id"]
+    assert preview_wait(first,bad_candidate)["Result"]["Exit"]==42
+    assert cli("preview","status",preview,session=first)["execution"]["Status"]=="running"
     cli("preview","stop",preview,session=first)
     preview_wait(first,preview)
     assert cli("clean","--apply",first)

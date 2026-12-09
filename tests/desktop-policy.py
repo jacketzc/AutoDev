@@ -77,9 +77,12 @@ with tempfile.TemporaryDirectory(prefix="autodev-desktop-test-") as temp:
         probe=call(s1,"desktop","run","--","true")["id"]
         assert wait(lambda:result(s1,probe))["Exit"]==0
         ongoing=call(s1,"desktop","run","--","sleep","25")["id"]
+        background=call(s1,"agent","start","worker","--task","background","--prompt","AFTER_PROXY_EXIT")["id"]
         quit_first.touch()
         assert p1.wait(timeout=8)==0
         assert wait(lambda:result(s1,ongoing))["Stopped"]
+        assert wait(lambda:result(s1,background))["Turn"]=="turn.completed"
+        assert (s1/"trees/background/background.txt").read_text()=="AFTER_PROXY_EXIT\n"
 
         config.write_text('desktop_control = "disabled"\n')
         assert "disabled" in call(s2,"desktop","grant","--scope","fixture",ok=False)["error"]

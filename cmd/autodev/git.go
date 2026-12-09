@@ -70,6 +70,10 @@ func cleanTree(tree string) error {
 	if changed {
 		return fmt.Errorf("%s has uncommitted or untracked changes", tree)
 	}
+	return idleGit(tree)
+}
+
+func idleGit(tree string) error {
 	for _, operation := range []string{"CHERRY_PICK_HEAD", "MERGE_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
 		path, err := git(tree, "rev-parse", "--path-format=absolute", "--git-path", operation)
 		if err != nil {

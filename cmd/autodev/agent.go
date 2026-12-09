@@ -256,6 +256,9 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		if o.fix || o.remedy != "" {
 			return errors.New("review execution does not count as a defect repair")
 		}
+		if operation == "resume" && (o.head != "" || o.base != "") {
+			return errors.New("use --for CORRECTED_WORKER_RUN to retarget a review, or omit --for to retry the same target")
+		}
 		if o.from != "" {
 			worker, err := selectedRun(dir, o.from, []string{"worker"})
 			if err != nil {
@@ -453,8 +456,17 @@ func prepareWorker(dir string, s Session, r *Run, o agentOptions) error {
 }
 
 func captureWorker(dir string, s Session, args []string) error {
-	if err := exactly(args, 1); err != nil {
+	if len(args) == 0 {
+		return errors.New("provide a worker execution ID")
+	}
+	f := flags("capture")
+	message := f.String("commit-message", "", "")
+	if err := f.Parse(args[1:]); err != nil {
 		return err
+	}
+	paths := f.Args()
+	if (strings.TrimSpace(*message) == "") != (len(paths) == 0) {
+		return errors.New("provide both --commit-message and an explicit list of paths after --")
 	}
 	r, err := selectedRun(dir, args[0], []string{"worker"})
 	if err != nil {
@@ -475,11 +487,46 @@ func captureWorker(dir string, s Session, args []string) error {
 	if err := verifyTree(s.Project, r.Tree); err != nil {
 		return err
 	}
-	if err := cleanTree(r.Tree); err != nil {
-		return err
-	}
 	target, err := head(r.Tree)
 	if err != nil {
+		return err
+	}
+	path := filepath.Join(runDir(dir, r.ID), "captured.json")
+	var existing string
+	if err := readJSON(path, &existing); err == nil {
+		if existing != target || len(paths) != 0 {
+			return errors.New("captured version already exists; use a new execution for changed code")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if len(paths) != 0 {
+		if status.Result == nil || status.Result.Head != target || status.Result.Turn != "turn.completed" {
+			return errors.New("commit handoff requires the unchanged HEAD of a completed worker turn")
+		}
+		if err := idleGit(r.Tree); err != nil {
+			return err
+		}
+		if !ancestor(r.Tree, r.Base, target) {
+			return errors.New("worker HEAD diverged from the recorded baseline")
+		}
+		for _, name := range paths {
+			clean := filepath.Clean(name)
+			if filepath.IsAbs(name) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("provide a path inside the worker worktree: %q", name)
+			}
+		}
+		if _, err := git(r.Tree, append([]string{"--literal-pathspecs", "add", "--"}, paths...)...); err != nil {
+			return err
+		}
+		if _, err := git(r.Tree, append([]string{"--literal-pathspecs", "commit", "--only", "-m", *message, "--"}, paths...)...); err != nil {
+			return err
+		}
+		target, err = head(r.Tree)
+		if err != nil {
+			return err
+		}
+	} else if err := cleanTree(r.Tree); err != nil {
 		return err
 	}
 	if target == r.Base || !ancestor(r.Tree, r.Base, target) {
@@ -487,11 +534,6 @@ func captureWorker(dir string, s Session, args []string) error {
 	}
 	if err := retain(r.Tree, s.ID, r.ID, target); err != nil {
 		return err
-	}
-	path := filepath.Join(runDir(dir, r.ID), "captured.json")
-	var existing string
-	if err := readJSON(path, &existing); err == nil && existing != target {
-		return errors.New("captured version already exists; use a new execution for changed code")
 	}
 	if err := writeJSON(path, target); err != nil {
 		return err

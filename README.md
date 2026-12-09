@@ -20,10 +20,24 @@ autodev resume
 
 从工作树子目录运行同样有效。多条历史会话可从 `resume` 中选择，或给出 `autodev resume ID`。可以在原生 TUI 里直接输入自然语言，或告诉 Proxy 去读取任务书、资源包和项目说明。
 
-如果本机 Codex 工作区权限要求对 Git 元数据或嵌套 Codex 启动单独审批，请使用原生审批。可在本次启动前缀加 `autodev --approve-for-me`，由 Codex 原生审批审查器处理申请。Worker 无法提交时会保留修改，Proxy 检查并用获准的 Git 操作提交后，使用 `agent capture` 登记准确版本。
+如果本机 Codex 工作区权限要求对 Git 元数据或嵌套 Codex 启动单独审批，请使用原生审批。可在本次启动前缀加 `autodev --approve-for-me`，由 Codex 原生审批审查器处理申请。Worker 无法提交时会保留修改，Proxy 检查改动后，用 `agent capture RUN --commit-message MESSAGE -- PATHS` 对明确文件一次完成获准的提交与版本登记。
 
 `autodev config` 查看有效设置，`autodev tools` 查看 Proxy 命令。默认配置见 [config.example.toml](config.example.toml)；行为、权限和恢复见 [使用与实现](docs/BEHAVIOR.md)；测试和候选验收见 [验证记录](docs/VERIFICATION.md)。
 
 ## 最小人工验收
 
 在本机任选一个可修改的 Git 测试项目，运行候选二进制，提出一条小改动和一条需要独立审查的需求。确认候选结果后退出，再用 `autodev resume` 提一条增量反馈。正式 Git 交付由 Human 另行明确授权。
+
+
+### 在 Sqarvo 中试用
+
+从现有 Sqarvo Git 项目运行以下命令。进入原生界面后，由 Human 给出一条明确的 Linux UI 需求及允许操作的范围。
+
+```sh
+cd /home/jack/Documents/opensource/Sqarvo
+autodev --approve-for-me
+# 退出后，回到同一目录继续原需求
+autodev resume
+```
+
+如本机权限已足够，可直接运行 `autodev`。试用时请 Proxy 遵循 Sqarvo 自己的构建和测试说明，使用当前集成版本构建 GTK 候选并呈现在本机。请在候选窗口确认第一版，再在同一 Proxy 对话中提出小幅调整。Sqarvo 的 Linux UI 自动化使用项目规定的隔离入口，人工看候选窗口仍走正常本机桌面；这次试用的验证范围使用合成数据或未连接场景。

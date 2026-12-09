@@ -35,6 +35,8 @@ elif args[0] == "exec":
     emit({"type": "turn.started"})
     if "HOLD" in prompt:
         time.sleep(30)
+    if "AFTER_PROXY_EXIT" in prompt:
+        time.sleep(1)
     if "FAIL_RUNTIME" in prompt:
         emit({"type": "turn.failed"})
         sys.exit(4)
@@ -53,8 +55,9 @@ elif args[0] == "exec":
         task = prompt.split("Task ID: ", 1)[1].splitlines()[0]
         path = "shared.txt" if "CONFLICT" in prompt else task + ".txt"
         Path(path).write_text(prompt.splitlines()[-1] + "\n")
-        subprocess.run(["git","add",path],check=True)
-        subprocess.run(["git","commit","-qm","worker change"],check=True)
+        if "NO_COMMIT" not in prompt:
+            subprocess.run(["git","add",path],check=True)
+            subprocess.run(["git","commit","-qm","worker change"],check=True)
         out.write_text("Ran a fixture check.")
     emit({"type":"future_event"})
     emit({"type":"turn.completed"})

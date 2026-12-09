@@ -6,7 +6,7 @@ AutoDev 通过短时运行的官方 app-server 标准输入输出接口获取 `t
 
 Worker 和 Reviewer 共享 `codex exec` 执行层。Worker 使用目标 Worktree 和 workspace-write。Reviewer 使用只读策略、禁用权限提升及原生子 Agent，审查实际的干净 Git 版本。项目测试若需要写文件，由 Worker 或 Proxy 在适用权限下执行，Reviewer 核查证据并如实说明缺失。允许视觉审查时可显式提供目标窗口图片，Codex 图像输入可能将图片发送给模型服务。结构化报告与 Proxy 的处置说明分开保存。
 
-各个 Worker 有独立 Worktree，创建时绑定实际 Commit。默认从最新集成 HEAD 开始，也可指定适用基线。集成选择记录的精确版本，按基线范围执行 Git cherry-pick。冲突保留原生状态，可在确认解决并重验后使用 `git integrate ... --resolved HEAD` 登记结果。若回到原 HEAD，显式 `--retry` 可重试先前的同一集成。集成记录仅反映本地成果。认可与正式交付权限用不同记录，目标变化与中断恢复由 Proxy 核对实际 Git 状态后决定。
+各个 Worker 有独立 Worktree，创建时绑定实际 Commit。Worker 完成但原生沙盒禁止写入 Git 元数据时，Proxy 可在检查文件后对一次 `agent capture RUN --commit-message MESSAGE -- PATHS` 申请原生权限。该命令只提交指定路径并记录准确版本，裸 `agent capture RUN` 仍可登记已完成的提交。复审修订版时，`agent resume REVIEWER_RUN --for CORRECTED_WORKER_RUN --prompt TEXT` 在原独立线程中检查新的精确目标。默认从最新集成 HEAD 开始，也可指定适用基线。集成选择记录的精确版本，按基线范围执行 Git cherry-pick。冲突保留原生状态，可在确认解决并重验后使用 `git integrate ... --resolved HEAD` 登记结果。若回到原 HEAD，显式 `--retry` 可重试先前的同一集成。集成记录仅反映本地成果。认可与正式交付权限用不同记录，目标变化与中断恢复由 Proxy 核对实际 Git 状态后决定。
 
 ## 进程和恢复
 
@@ -20,7 +20,7 @@ Worker 和 Reviewer 共享 `codex exec` 执行层。Worker 使用目标 Worktree
 
 ## 候选软件、桌面与配置
 
-`preview start --source -- COMMAND` 复用项目正常命令并持有集成树租约。验收源码直跑或热更新版本时，Proxy 应暂停直接修改该树，独立 Worker 可以继续。对构建结果及依赖均稳定的候选产物，可以使用显式 `--artifact` 继续集成。先验证新候选，再切换或关闭旧实例。实际启动、健康检查和启动冲突按项目处理。
+`preview start --source -- COMMAND` 复用项目正常命令并持有集成树租约。验收源码直跑或热更新版本时，Proxy 应暂停直接修改该树，独立 Worker 可以继续。对构建结果及依赖均稳定的候选产物，可以使用显式 `--artifact` 继续集成。独立产物可先用 `preview start` 启动新实例，验证健康后再关闭旧实例。 `preview restart` 先检查原命令和工作树，再停止原实例。必须独占端口或运行资源的项目仍需按项目方式处理失败后的恢复。
 
 真实桌面自动化由活动 Proxy 记录获准范围。默认 `temporary` 授权一次受管运行，`session` 允许该 Proxy 会话内重复使用授权，`disabled` 禁用。受管桌面操作在用户级互斥，撤销、配置失效或退出会停止该自动化。任意 Shell、外部窗口和 Human 输入由原生权限及系统工具管理。项目要求使用特定方式时，遵循项目方式。启动可由 Human 操作的应用窗口使用 `preview`。
 

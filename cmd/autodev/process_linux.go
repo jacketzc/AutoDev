@@ -198,6 +198,7 @@ type RunStatus struct {
 	Identity *process `json:",omitempty"`
 	Result   *Result  `json:",omitempty"`
 	Captured string   `json:",omitempty"`
+	Issue    string   `json:",omitempty"`
 }
 
 func runStatus(dir string, r Run) (RunStatus, error) {
@@ -231,6 +232,10 @@ func runStatus(dir string, r Run) (RunStatus, error) {
 	if readJSON(filepath.Join(path, "result.json"), &result) == nil && !result.Finished.IsZero() {
 		status.Status = "finished"
 		status.Result = &result
+	} else if _, err := os.Stat(filepath.Join(path, "runner.json")); errors.Is(err, os.ErrNotExist) {
+		status.Issue = "runner startup was not observed; inspect runner.stderr and native command approvals"
+	} else {
+		status.Issue = "runner ended without a recorded result; inspect Git and execution logs before retrying"
 	}
 	return status, nil
 }

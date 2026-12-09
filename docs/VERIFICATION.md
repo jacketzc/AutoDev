@@ -1,52 +1,60 @@
-# v0.1.0 本地候选验证
+# AutoDev v0.1.0 本地候选验证
 
-验证日期为 2026-12-09。实测为 Linux x86-64 内核 7.0.0-44-generic、Git 2.53.0、Codex CLI 0.174.0、ChatGPT 登录与 gpt-6.2-sol。构建使用 Go 1.27.5，模块声明 Go 1.23。仅将实测 Codex 版本列为已验证兼容。候选文件为 `dist/autodev`，校验文件为 `dist/SHA256SUMS`。
+2026-12-09 联合评审。候选为 Linux x86-64，构建使用 Go 1.27.5，原生测试使用 Codex CLI 0.174.0、gpt-6.2-sol、Git 2.53.0，Linux 内核为 7.0.0-44-generic。其他 Codex 版本尚未验证。本机产物为 `dist/autodev` 和 `dist/SHA256SUMS`。
 
-## P0
+## 架构核对
 
-原始证据保存在本机 `/tmp/autodev-p0.qfqR9i/`，该路径属于临时验证仓库。正常运行的用户状态目录由 XDG 决定。
+启动时 AutoDev 以标准输入输出短时运行官方 `codex app-server`。它用 `thread/start` 传入集成树目录和角色指令、取得真实线程 ID，再用 `thread/name/set` 使空白线程持久化。子进程退出后，AutoDev 执行原生 `codex resume ID` 并在该次启动注入 Proxy 指令。再次恢复仍使用原 ID。产品直接连接原生终端，Worker 和 Reviewer 共享 `codex exec` 执行层和按实例退出的 Runner。生产代码不解析终端输出猜测会话 ID。没有常驻 AutoDev 服务、编排引擎或新增运行沙盒。与原设计相比，SessionStart Hook 需要原生信任确认，本版采用实测通过的官方进程接口，保留原生信任和沙盒。
 
-| 项目 | 结果 | 证据 |
+参照 DESIGN.md 与 ARCHITECTURE.md 检查了协作、审查、验收与恢复。并行和依赖由 Proxy 决策，程序负责 Worktree、租约、计数和结果关联。保留日常 `autodev`、`resume`、`status`，其余命令按实际需要调用。收尾调整限于已见问题：减少 Git 提交交接步骤，说明复审的准确版本入口，补充 Runner 中断诊断，在候选重启前完成预检。首次自主用例中，旧提示词曾让 Proxy 把“准备验收”写成认可记录。修正后的小用例只记录完成，Human 认可与正式 Git 授权现在都要求明确表达。
+
+## 本轮真实 Proxy 自主验证
+
+证据目录为 `/tmp/autodev-joint.LdqSpT/`。下列开发测试的脚本只向原生 TUI 输入初始任务文件请求，测试人员没有代替 Proxy 进行拆分、调度、返工、集成或确认。原生自动审批由 `--approve-for-me` 启用，三条开发用例均为 **0 次人工审批点击**。
+
+| 用例 | 结论 | 可定位证据 |
 |---|---|---|
-| P0.1 原生 TUI | PASS | 真终端 PTY 输入、项目指令及原生 Ctrl+C 退出，见 `fresh.tty` 和 `product.tty`。 |
-| P0.2 角色注入 | PASS | 启动级 Hook 触发原生信任确认。选择 app-server 标准输入输出与启动级角色指令，`fresh.tty` 中同时出现 Proxy 标记和项目标记，恢复时继续注入。未修改 Codex 全局配置。压缩场景未单独测试。 |
-| P0.3 精确映射 | PASS | `fresh.log` 记录独立线程 `01a2593c-5fb6-7741-9c30-fe3dd3e30cf4`。产品 Proxy 为 `01a25946-f225-7301-96fa-40af4885177d`，两轮反馈沿用该 ID，Worker 与 Reviewer 均有各自真实 ID。 |
-| P0.4 嵌套 Worker | PASS | `product.tty` 记录原生自动审批，Worker 真实创建并验证文件，线程为 `01a25947-568b-7212-bb5d-87338b8ca01f`。Worker 提交触碰原生只读 Git 元数据，获准的本地 Git 操作与 `agent capture` 完成提交交接。 |
-| P0.5 独立审查 | PASS | `review.jsonl`、`final-review-result.json` 记录准确提交、结构化结论和实际只读写入拒绝。 |
-| P0.6 子 Agent 上限 | PASS | `subagents2.jsonl` 记录主 Agent 同时启动两个子 Agent，第三个调用返回容量错误。`subagents0.jsonl` 验证 0 禁用时没有启动工具。 |
-| P0.7 进程托管 | PASS | 真实 Worker/Reviewer 由 CLI 异步启动，启动命令退出后继续运行，`product-cycle.log` 保存查询、等待和完成记录。可控测试覆盖停止、旧 PID 身份及槽位回收。 |
-| P0.8 本地运行 | PASS | `desktop.log` 记录本机真实窗口两次映射和按实例停止。`native-preview.log` 验证由候选 CLI 启动及重启本机 Tk 窗口。截图到模型未实测。 |
+| 任务文件与普通开发 | Proxy 自主读取步道预算需求，把紧耦合的解析器与 CLI 委派给一个 Worker，直接完成低风险的独立说明，审查、集成和验证。首次子启动中断后由 Proxy 恢复。独立 Reviewer 未发现代码缺陷，集成树 7 个测试通过。 | `development.tty`，Proxy `01a2596d-8f5b-7af2-8059-549cb1e0fd84`，集成 `aa3caee`。 |
+| 并行、实际依赖基线与可控缺陷 | 两个库 Worker 执行重叠。独立重量库先集成，Proxy 对一份漏报的审查主动复核，依据有效发现用原 Worker 线程返工 2 轮。CLI Worker 的起点 `2028f0b` 已包含两个库。集成 `434ac02` 后 11 个测试通过，CLI 预览有运行记录。CLI Reviewer 报 BLOCKED 的原因是只读环境不能完成某些验证，Proxy 在集成区补证并记录处置。 | `defect.tty`，任务执行、原始报告和集成记录位于会话 `7d39f1b72b79ab589dcf111a`。 |
+| 同 Worker、同 Reviewer 返工与复审 | 独立 Reviewer 抓到刻意保留的大小写重复缺陷。Proxy 启用一轮返工，恢复原 Worker，交接准确新提交，再恢复原 Reviewer，在新的提交上得到 PASS，完成集成和相关测试。 | `review-resume.tty`，集成 `8e47106`。Worker `01a259a3-15f1-7ff1-b032-6cccfe981e33` 和 Reviewer `01a259a3-a773-76f3-97c9-331505b54b8f` 均有两次执行。 |
+| 上下文压缩与恢复 | Native `/compact` 成功。压缩后同一 Proxy 运行 `agent status`，报告 3 个已记录执行及 Reviewer 的准确执行 ID。另一次在原生 TUI 中途发送 Ctrl+C，原线程正常退出，恢复后再次读取集成 HEAD 和既有结果。 | `compact.tty`、`compact.events.json`、`interrupt.events.json`、`resume.tty`。 |
+| 接受、条件授权及中断核对 | Proxy 只记录明确接受的提交，临时 bare remote 保持原 tip。目标分支由测试夹具推进后，Proxy 用真实查询判断原授权条件失效，未推送。夹具随后在本地服务端已更新、客户端尚未返回时终止推送客户端，Proxy 查询远端确认目标已达，判断无需重试。 | `delivery.tty`、`delivery-refs.log`、`delivery-recheck.tty`、`interrupted-push.log`、`delivery-interrupted.tty`。 |
 
-## 首版验收
+最初两条开发用例的 PTY 驱动只等待 idle 终态，漏识别原生 done 事件，导致驱动到时结束；实际候选、独立报告和集成结果已逐项核对。修正驱动后，定向复审及中断恢复用例均记录了原生正常退出。带缺陷的两个清单用例以导入未验证原型作为可控条件，自主发现、处置、修复和复审均由真实 Proxy 发起。
 
-| 项目 | 结果 | 范围与证据 |
-|---|---|---|
-| AC-01 零配置启动 | PASS | 真实 TUI 启动。冒烟用 Git 子目录和已有未提交文件验证保留原工作树。 |
-| AC-02 原生交互 | PASS（自然语言） | `product.tty`。普通任务文件通过 CLI 可读取，尚无真实 TUI 任务文件用例。 |
-| AC-03 简单开发 | PASS | `feedback.tty` 和 `feedback-second.tty` 中 Proxy 直接写入并用 grep 验证，两次均未委派。 |
-| AC-04 独立开发 | PASS | Worker 真实完成并测试；在当前原生权限下经批准提交交接，见 P0.4。 |
-| AC-05 并行开发 | PASS | `product-cycle.log` 中两个独立 Worker 有重叠，先完成的成果先集成。 |
-| AC-06 依赖调度 | 可控测试通过 | 冒烟验证依赖任务取已集成的新基线，独立任务保持原基线；真实模型依赖链未单独测试。 |
-| AC-07 独立 Review | PASS | `review.json` 与 `product-cycle.log` 记录明确缺陷、真实命令及只读边界。 |
-| AC-08 自动返工 | PASS（受管闭环） | 驱动脚本用同一 Worker 和 Reviewer 线程，缺陷轮次为 1，修复后的独立复审为 PASS。 |
-| AC-09 局部失败 | 可控测试通过 | 返工耗尽、额外补救与 0 禁用有单测。冒烟中的冲突及运行失败保留，独立执行继续。 |
-| AC-10 并发管理 | 可控测试通过 | 冒烟验证全局 3 Worker 与 2 Reviewer、角色互不影响、动态收紧和失败释放。 |
-| AC-11 本地验收 | 自动验证通过 | 实际 CLI 输出、回环 HTTP 200 和真实桌面窗口。人工操作验收待进行。 |
-| AC-12 增量反馈 | 自动输入通过 | 同一原生 Proxy 先后收到两条增量，保留原集成文件；Human 实际输入待验收。 |
-| AC-13 版本稳定 | 可控测试通过 | 源码候选运行时阻止受管集成，独立产物允许继续并保留旧版本关联。前台命令约束见行为文档。 |
-| AC-14 桌面授权 | 可控测试通过 | 三种模式、互斥、撤销及 Proxy 退出用正常 Linux 实例测试；真实输入设备及授权交互待人工验收。 |
-| AC-15 会话恢复 | 部分通过 | 真实精准恢复和取消保留策略已验证，模拟状态损坏可读备份；未实际重启 OS。 |
-| AC-16 成果保护 | PASS | 冒烟验证原始未提交修改、冲突、备份恢复，真实 Worker 权限失败后保留未提交修改。 |
-| AC-17 安全清理 | 可控测试通过 | 只移除已集成的干净 Worker Worktree，其他会话及冲突成果保留。 |
-| AC-18 交付授权 | 部分通过 | 认可与权限分别记录，AutoDev 未执行远程 Git。未实测目标分支变化后的正式合并和推送中断。 |
-| AC-19 跨项目 | 自动验证通过 | `native-preview.log` 记录三个临时项目的真实应用；Web 用 HTTP 请求验证，浏览器交互和 Sqarvo 未验收。 |
-| AC-20 易用性 | 自动验证通过 | 原生 TUI 实测启动和恢复，可控测试验证已有失败会话时仍可新建；待最终人工体验验收。 |
+Worker 在本机 workspace-write 权限下可以写源码，Git 元数据仍需要 native 审批。定向用例中 Proxy 两次用 `agent capture --commit-message ... -- PATHS` 完成提交交接，每次一条显式路径命令，无人工确认。其他启动、复审和集成可各自产生原生自动审批申请。无自动审查能力或自动审查拒绝时，仍适用原生审批。此流程没有扩大 Worker 的沙盒权限。
+
+## 其他证据和人工验收
+
+| 类别 | 结论与边界 |
+|---|---|
+| 真实 Codex，脚本直接调度 | 首轮交付的 `/tmp/autodev-p0.qfqR9i/product-cycle.log` 属于驱动脚本调度，不计入本轮自主开发。原生容量测试见同目录的 `subagents2.jsonl`、`subagents0.jsonl`。Reviewer 只读拒写见 `final-review-result.json`。 |
+| 真实 Codex 视觉，脚本直接调度 | 启动真实合成 Tk 候选，通过 `desktop run` 的临时授权获取指定 X11 窗口像素。当前 XWayland 直接抓取返回 BadMatch，使用 XComposite 取得同一目标窗体的图像。Reviewer 没有从提示词获知标记，却从截图读出 **ORBIT-7M4**、**Continue** 及上下关系并给出 PASS。见联合评审目录 `visual-candidate.png`、`visual-review-result.json`。 |
+| 可控模拟与真实 Git、Linux 进程 | `tests/smoke.py` 覆盖 3 Worker / 2 Reviewer、故障释放、返工上限和补救耗尽后保留结果并继续无关任务、明确路径提交、冲突及清理保护、坏状态恢复、工作树重关联，以及重启预检或新候选启动失败后旧候选仍运行。 `tests/desktop-policy.py` 覆盖临时、持续、禁用、互斥、撤销、Proxy 退出和普通 Runner 在其退出后继续。 |
+| 自动化本地窗口 | 首轮 `native-preview.log` 验证三个临时 Git 项目的真实 CLI、回环 HTTP 和真实桌面窗口及重启。联合评审再次实际展示用于截图的窗口，最终候选的 CLI、Web、窗体及重启复测见 `final-native-preview.log`。 |
+| 待 Human 实际验收 | Sqarvo 只读检查了本机源码目录和开发说明，未启动候选、修改源码或访问业务数据。实际试用、真实桌面交互和样式反馈、实际系统重启、正式版本发布仍待验收。独占端口等无法同时启动两个候选的项目，故障恢复仍按各项目的启动方式处理。 |
+
+首轮 P0.1–P0.8 包含原生 TUI、角色注入、精确 ID、真实嵌套 Worker、只读 Reviewer、容量、托管和真实窗口。原始结果与命令见 `/tmp/autodev-p0.qfqR9i/`。本轮补上原生压缩、任务文件、实际依赖基线、同线程复审、真实图像输入和本地交付核对，覆盖 AC-02、06、08、14、15、18 的先前缺口。AC-09、10、13、16、17 的异常与保护能力以可控测试为依据；AC-11、12、19、20 的实际使用体验仍需 Human 验收。
+
+## 验收索引
+
+| 条目 | 当前结果 |
+|---|---|
+| AC-01、02、03 | 零配置及原始未提交文件保护有冒烟证据。TUI 文字、任务文件和简单直接修改为真实验证。 |
+| AC-04、05、06、07、08 | 真 Worker、并行、依赖基线、独立审查和同线程返工已由真实 Proxy 演练。 |
+| AC-09、10 | 可控测试通过，补救耗尽后保留任务，继续无关集成；两个角色的全局并发分别受限。 |
+| AC-11、12 | 真实窗口、回环服务、CLI，以及原 Native 线程的合成增量反馈已观察；待 Human 实际验收。 |
+| AC-13、14 | 可控测试验证旧候选保留及三种授权模式。对合成窗口完成受管临时截图和真实 Reviewer 视觉识别。 |
+| AC-15、16、17 | 真实原生中断恢复、可控损坏恢复及保护测试通过。系统重启待验收。 |
+| AC-18 | 真实 Proxy 核对认可、条件授权、目标变化与本地推送中断；正式交付待授权。 |
+| AC-19、20 | 三类临时 Git 项目已运行，启动与恢复可用；Sqarvo 与人工易用性试用待验收。 |
 
 ## 复现
 
 ```sh
 go test ./...
 go vet ./...
+mkdir -p dist
 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 python3 tests/smoke.py ./dist/autodev
 python3 tests/desktop-policy.py ./dist/autodev
@@ -54,6 +62,4 @@ python3 tests/native-preview.py ./dist/autodev
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-前三项 Python 测试使用可控 Codex 启动器。Git、Linux 进程、回环服务和本地 Tk 窗口为真实执行。最后一个 Python 测试要求有本机显示会话、Tk 和 xwininfo。
-
-真实 Codex 闭环的集成提交为 `28251d0c32b335b32c5d4be3a32f919bc0e92478`。该版本的候选运行输出 `AUTODEV_NATIVE_FINAL`，证据位于临时会话的 `runs/cf1fdec079be063df5f68650/stdout`。真实授权操作仅在临时项目进行。Sqarvo、实际系统重启、图片送审与正式交付路径仍未验收。
+三个 Python 测试的会话启动使用 Codex 测试替身。Git、Linux 进程、回环服务和 Tk 窗口为真实执行，窗口测试需要本机显示会话、Tk 和 xwininfo。
