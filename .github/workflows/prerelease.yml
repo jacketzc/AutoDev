@@ -1,0 +1,93 @@
+name: Prerelease
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full SHA of the accepted candidate at the selected ref
+        required: true
+        type: string
+      version:
+        description: CLI version and existing release tag (for example, v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify accepted candidate SHA
+        shell: bash
+        run: |
+          if [[ ! "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ || "$CANDIDATE_SHA" != "$GITHUB_SHA" || "$CANDIDATE_SHA" != "$(git rev-parse HEAD)" ]]; then
+            echo 'The accepted candidate SHA must match the selected ref and checked-out commit.' >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache: false
+      - run: go test ./...
+      - run: go vet ./...
+      - name: Package and smoke test the versioned binary
+        shell: bash
+        run: |
+          scripts/package-linux-amd64.sh "$RELEASE_VERSION"
+          archive="autodev-$RELEASE_VERSION-linux-amd64.tar.gz"
+          (cd dist && sha256sum -c "$archive.sha256")
+          tar -xzf "dist/$archive" -C dist
+          python3 tests/smoke.py ./dist/autodev
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64-prerelease
+          path: |
+            dist/autodev-${{ inputs.version }}-linux-amd64.tar.gz
+            dist/autodev-${{ inputs.version }}-linux-amd64.tar.gz.sha256
+            docs/RELEASE_NOTES.md
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64-prerelease
+      - name: Verify destination tag and create prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          archive="autodev-$RELEASE_VERSION-linux-amd64.tar.gz"
+          (cd dist && sha256sum -c "$archive.sha256")
+
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_VERSION" --jq '[.object.type, .object.sha] | @tsv')
+          read -r kind sha <<< "$tag"
+          while [[ "$kind" == tag ]]; do
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq '[.object.type, .object.sha] | @tsv')
+            read -r kind sha <<< "$tag"
+          done
+          if [[ "$kind" != commit || "$sha" != "$CANDIDATE_SHA" ]]; then
+            echo 'The destination tag must resolve to the accepted candidate SHA.' >&2
+            exit 1
+          fi
+
+          gh release create "$RELEASE_VERSION" "dist/$archive" "dist/$archive.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "AutoDev $RELEASE_VERSION" --notes-file docs/RELEASE_NOTES.md
