@@ -2,6 +2,11 @@
 
 ## Unreleased / 尚未发布
 
+- Recorded a live Codex demo with parallel Workers, independent review, integration, and a tested local candidate.
+- Added Push and Pull Request CI plus reproducible Linux amd64 packaging and a manual prerelease workflow.
+- 录制真实 Codex 演示，展示并行 Worker、独立审查、集成及本地候选测试。
+- 新增 Push 与 Pull Request CI、可重复的 Linux amd64 打包及手动预发布工作流。
+
 - Added English and Simplified Chinese GitHub documentation covering setup, architecture, the review and acceptance workflow, and verified compatibility.
 - Added a source verification record, GitHub metadata suggestions, and a licensing audit for the maintainer.
 - 新增英文与简体中文 GitHub 文档，涵盖安装、架构、审查与验收流程以及已验证的兼容性。

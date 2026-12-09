@@ -13,6 +13,7 @@
 sha256sum -c SHA256SUMS
 tar -xzf autodev-linux-amd64.tar.gz
 ./autodev --version
+install -Dm755 ./autodev ~/.local/bin/autodev
 ```
 
 <details>

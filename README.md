@@ -7,7 +7,7 @@
 ![Platform: Linux amd64 candidate](https://img.shields.io/badge/platform-Linux_amd64-blue)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-[![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)](docs/RELEASE_NOTES.md)
+![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个 Codex 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
@@ -57,7 +57,9 @@ autodev
 
 ## 演示
 
-[查看演示](docs/DEMO.md)
+![AutoDev 真实开发演示](docs/assets/demo.gif)
+
+在临时 Python 项目中，Proxy 协调两个独立 Worker 和两次只读审查，处理并发槽位占满后继续集成和测试。 [演示说明与复现步骤](docs/DEMO.md)
 
 ## 架构
 
@@ -87,10 +89,10 @@ flowchart TD
     Plan -->|简单、低风险| Direct["Proxy 在集成树直接修改"]
     Plan -->|委派| Work["Worker 在独立工作树实现并验证"]
     Work --> Review["Reviewer 审查指定提交"]
-    Review -->|发现实际缺陷| Budget{"该任务还有可用返工或补救轮次？"}
+    Review -->|发现实际缺陷| Budget{"Proxy 判断该任务还能返工或补救？"}
     Budget -->|有| Fix["恢复 Worker 修复并验证"]
     Fix --> Work
-    Budget -->|用尽| Pause["暂停该任务并保留成果与证据"]
+    Budget -->|用尽| Pause["Proxy 暂停该任务并保留成果与证据"]
     Work -->|运行故障持续| Pause
     Review -->|运行故障持续| Pause
     Pause -->|继续无关工作| Plan
@@ -100,7 +102,7 @@ flowchart TD
     Verify --> Human{"开发者验收该版本"}
     Human -->|反馈修改| Plan
     Human -->|明确认可| Record["记录认可的范围和提交"]
-    Record -->|另有明确交付授权| Deliver["核对目标分支 tip 与已认可的候选版本"]
+    Record -->|另有明确交付授权| Deliver["Proxy 核对目标分支最新提交与已认可版本后按授权交付"]
 ```
 
 集成工作树从目标项目的 HEAD 建立，原工作树里的未提交改动留在原处。Proxy 根据依赖关系安排并行工作，为下游任务选择适用的集成基线。通常恢复原 Worker 线程返工，再让原 Reviewer 审查修订后的准确提交。集成使用 Git cherry-pick，发生冲突时保留 Git 状态供处理。

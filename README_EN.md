@@ -7,7 +7,7 @@
 ![Platform: Linux amd64 candidate](https://img.shields.io/badge/platform-Linux_amd64-blue)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-[![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)](docs/RELEASE_NOTES.md)
+![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one Codex session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
@@ -57,7 +57,9 @@ After a normal exit, AutoDev prints a resume command with the session ID. You ca
 
 ## Demo
 
-[View the demo](docs/DEMO.md)
+![AutoDev live development demo](docs/assets/demo.gif)
+
+In a disposable Python project, the Proxy coordinates two independent Workers and two read-only reviews, then integrates and tests after the shared slots become available. [Demo notes and reproduction](docs/DEMO.md)
 
 ## Architecture
 
@@ -87,10 +89,10 @@ flowchart TD
     Plan -->|Simple, low-risk work| Direct["Proxy edits in the integration tree"]
     Plan -->|Delegated work| Work["Worker implements and tests in a separate worktree"]
     Work --> Review["Reviewer checks the exact commit"]
-    Review -->|Defect found| Budget{"Task eligible for another fix round or remedy?"}
+    Review -->|Defect found| Budget{"Proxy checks whether a fix or remedy is available"}
     Budget -->|Yes| Fix["Resume the Worker to fix and verify"]
     Fix --> Work
-    Budget -->|Exhausted| Pause["Pause this task and retain results and evidence"]
+    Budget -->|Exhausted| Pause["Proxy pauses this task and retains results"]
     Work -->|Persistent runtime failure| Pause
     Review -->|Persistent runtime failure| Pause
     Pause -->|Continue independent work| Plan
@@ -100,7 +102,7 @@ flowchart TD
     Verify --> Human{"Developer reviews that candidate"}
     Human -->|Requests changes| Plan
     Human -->|Explicitly accepts| Record["Record the accepted scope and commit"]
-    Record -->|Separate delivery authorization| Deliver["Check destination tip and accepted candidate"]
+    Record -->|Separate delivery authorization| Deliver["Proxy verifies the destination tip and accepted candidate before delivery"]
 ```
 
 The integration worktree starts at the target project's HEAD, with uncommitted changes left in the original checkout. The Proxy schedules parallel work around dependencies and picks an appropriate integration baseline for dependent tasks. It typically resumes the original Worker for a fix and the original Reviewer to check the corrected commit. Integration uses Git cherry-pick and preserves Git's conflict state for resolution.
