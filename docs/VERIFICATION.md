@@ -71,5 +71,10 @@ scripts/package-linux-amd64.sh v0.1.0
 - 两种产物均通过 `tests/smoke.py`，`tests/desktop-policy.py` 也通过。共享 Worker 槽位被其他会话占用时，冒烟测试无法分配所需的三条执行槽。完整复测使用隔离的 Linux PID、临时目录和网络命名空间，保留用例中的真实 Git 和 Linux 进程。
 - 在 Xvfb 下通过 `tests/native-preview.py`，检查了 CLI 输出、回环 HTTP、Tk 窗口及重启后的新实例。普通 GitHub Actions CI 只执行 Go 检查、Linux 构建和冒烟测试。
 - 使用同一工具链连续构建两次，归档与 `SHA256SUMS` 逐字节相同。归档通过校验与解压，包含第三方声明，解出的二进制报告 `autodev v0.1.0`。
-- `actionlint` 1.7.7 通过。候选 SHA、现有轻量及注解标签、损坏归档与缺失声明的处置在本地用例中验证。GitHub Actions 运行和发布仍待授权后的远端实测。
+- `actionlint` 1.7.7 通过。候选 SHA、现有轻量及注解标签、损坏归档与缺失声明的处置在本地用例中验证。
 - [真实 Codex 演示](DEMO.md) 使用安装版 AutoDev v0.1.0、Codex CLI 0.174.0 和临时 Python 项目。两条 Worker 执行重叠，两条只读审查通过，集成后两项测试通过。此演示和 Go 1.23.12 产物的隔离冒烟是两份独立的验证证据。
+
+## v0.1.0 GitHub 发布验证
+
+- 提交 `19044690930a37e2624a5ebd359b45d66ebccc9d` 在 `main` 推送后通过 Go 测试、静态检查、Linux amd64 构建及冒烟测试。 [GitHub CI](https://github.com/jacketzc/AutoDev/actions/runs/48274266514)
+- 同一提交经手动预发布工作流打包、校验、冒烟测试并发布。重新下载公开归档后，SHA256 校验通过，归档与本地验收产物逐字节一致，解包后二进制报告 `autodev v0.1.0`。 [Prerelease 工作流](https://github.com/jacketzc/AutoDev/actions/runs/48274277288) · [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)

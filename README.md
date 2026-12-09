@@ -4,16 +4,16 @@
 
 **Local multi-agent development with Codex.**
 
-![Platform: Linux amd64 candidate](https://img.shields.io/badge/platform-Linux_amd64-blue)
+![Platform: Linux amd64](https://img.shields.io/badge/platform-Linux_amd64-blue)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)
+[![Release v0.1.0 Pre-release](https://img.shields.io/badge/release-v0.1.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个 Codex 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
 
-当前版本为 **v0.1.0 本地候选**。 [候选发布说明](docs/RELEASE_NOTES.md)
+已发布 **v0.1.0 Pre-release**。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 
 ## 核心功能
 
@@ -26,22 +26,37 @@ AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `aut
 
 ### 环境要求
 
-- Linux 内核 5.3 或更新版本，运行环境需允许使用 pidfd 并可读取 `/proc`。候选包面向 Linux x86-64（amd64）。
+- Linux 内核 5.3 或更新版本，运行环境需允许使用 pidfd 并可读取 `/proc`。预发布包面向 Linux x86-64（amd64）。
 - Git 和已登录的 Codex CLI 均可从 `PATH` 调用。目标项目至少包含一个提交，并具备自己的构建和测试环境。
 - 从源码构建需要 Go 1.23 或更新版本，按 `go.mod` 声明。CI 配置使用的 Go 1.23.12 已完成本地构建和隔离冒烟验证。真实 Codex 验证环境为 Linux x86-64、内核 7.0.0-44-generic、Codex CLI 0.174.0、Git 2.53.0 和 Go 1.27.5。其他 Codex 版本尚未验证。 [源码核对](docs/SOURCE_VERIFICATION.md) · [真实验证记录](docs/VERIFICATION.md)
 
-### 从源码安装
+### 安装预发布二进制
 
-在 AutoDev 源码目录运行以下命令。若终端找不到安装后的命令，请将 `~/.local/bin` 加入 `PATH`。
+从 [GitHub Releases](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0) 下载 `autodev-linux-amd64.tar.gz` 和 `SHA256SUMS` 到同一目录，然后运行：
 
 ```bash
+sha256sum -c SHA256SUMS &&
+  tar -xzf autodev-linux-amd64.tar.gz &&
+  install -Dm755 ./autodev ~/.local/bin/autodev &&
+  ~/.local/bin/autodev --version
+```
+
+将 `~/.local/bin` 加入 `PATH`，即可直接运行 `autodev`。
+
+### 从源码安装
+
+以下命令构建 GitHub 仓库当前默认分支。
+
+```bash
+git clone https://github.com/jacketzc/AutoDev.git
+cd AutoDev
 mkdir -p dist
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 install -Dm755 dist/autodev ~/.local/bin/autodev
 autodev --version
 ```
 
-在源码目录运行 `scripts/package-linux-amd64.sh v0.1.0` 可构建 Linux amd64 候选包。 [打包脚本](scripts/package-linux-amd64.sh)
+在源码目录运行 `scripts/package-linux-amd64.sh v0.1.0` 可构建 Linux amd64 归档。 [打包脚本](scripts/package-linux-amd64.sh)
 
 ### 在目标项目中使用
 

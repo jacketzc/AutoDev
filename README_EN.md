@@ -4,16 +4,16 @@
 
 **Local multi-agent development with Codex.**
 
-![Platform: Linux amd64 candidate](https://img.shields.io/badge/platform-Linux_amd64-blue)
+![Platform: Linux amd64](https://img.shields.io/badge/platform-Linux_amd64-blue)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)
+[![Release v0.1.0 Pre-release](https://img.shields.io/badge/release-v0.1.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one Codex session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
 
-The current version is the **v0.1.0 local candidate**. [Candidate release notes](docs/RELEASE_NOTES.md)
+**v0.1.0 Pre-release** is available. [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 
 ## Core features
 
@@ -26,22 +26,37 @@ The current version is the **v0.1.0 local candidate**. [Candidate release notes]
 
 ### Requirements
 
-- Linux kernel 5.3 or newer with access to pidfd and `/proc`. The candidate package targets Linux x86-64 (amd64).
+- Linux kernel 5.3 or newer with access to pidfd and `/proc`. The prerelease package targets Linux x86-64 (amd64).
 - Git and an authenticated Codex CLI on `PATH`. The target Git repository needs at least one commit and its own build and test tooling.
 - Go 1.23 or newer for source builds, as declared in `go.mod`. Go 1.23.12, the toolchain configured for CI, passed a local build and isolated smoke verification. Verification with live Codex used Linux x86-64, kernel 7.0.0-44-generic, Codex CLI 0.174.0, Git 2.53.0, and Go 1.27.5. Other Codex versions are unverified. [Source verification](docs/SOURCE_VERIFICATION.md) · [Live verification record](docs/VERIFICATION.md)
 
-### Install from source
+### Install the prerelease binary
 
-Run these commands from the AutoDev source directory. Add `~/.local/bin` to `PATH` if your shell cannot find the installed command.
+Download `autodev-linux-amd64.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0) into the same directory, then run the following commands.
 
 ```bash
+sha256sum -c SHA256SUMS &&
+  tar -xzf autodev-linux-amd64.tar.gz &&
+  install -Dm755 ./autodev ~/.local/bin/autodev &&
+  ~/.local/bin/autodev --version
+```
+
+Add `~/.local/bin` to `PATH` to run `autodev` directly.
+
+### Install from source
+
+These commands build the repository's current default branch.
+
+```bash
+git clone https://github.com/jacketzc/AutoDev.git
+cd AutoDev
 mkdir -p dist
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 install -Dm755 dist/autodev ~/.local/bin/autodev
 autodev --version
 ```
 
-From the source directory, run `scripts/package-linux-amd64.sh v0.1.0` to build the Linux amd64 candidate package. [Packaging script](scripts/package-linux-amd64.sh)
+From the source directory, run `scripts/package-linux-amd64.sh v0.1.0` to build the Linux amd64 archive. [Packaging script](scripts/package-linux-amd64.sh)
 
 ### Work in a project
 
