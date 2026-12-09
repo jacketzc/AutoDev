@@ -28,6 +28,10 @@ elif args[0] == "resume":
     if sentinel := os.getenv("AUTODEV_TEST_PROXY_EXIT"):
         while not Path(sentinel).exists():
             time.sleep(.05)
+    print("Token usage: total=2 input=0 output=2")
+    print("To continue this session, run:")
+    print(f"  \x1b[36mcodex resume {args[-1]}\x1b[39m")
+    print(f"Or run \x1b[36mcodex resume\x1b[39m and select AutoDev {os.environ['AUTODEV_SESSION']}.")
 elif args[0] == "exec":
     prompt = sys.stdin.read()
     thread = args[-2] if args[1] == "resume" else str(uuid.uuid4())

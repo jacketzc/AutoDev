@@ -66,7 +66,10 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     tree=sessions/first/"integration"
     assert (tree/"README").read_text()=="base\n"
     assert (repo/"README").read_text()=="user draft\n" and not (tree/"untracked").exists()
-    invoke("resume",first)
+    resumed = subprocess.run([str(binary), "resume", first], cwd=repo, env=env,
+                             text=True, capture_output=True, timeout=25, check=True)
+    assert resumed.stdout == "Token usage: total=2 input=0 output=2\n", resumed.stdout
+    assert f"To continue with AutoDev, run:\n  autodev resume {first}\n" in resumed.stderr
     assert trace.read_text().splitlines()[-1]==json.loads((sessions/first/"state.json").read_text())["Proxy"]
 
     # Race workers from different sessions, then lower the shared limit with

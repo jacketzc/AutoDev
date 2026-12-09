@@ -416,11 +416,15 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	cmd := exec.Command("codex", args...)
 	cmd.Dir = tree
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	output := &codexOutput{destination: os.Stdout, thread: s.Proxy}
+	startOutput, finishOutput := attachCodexOutput(cmd, output)
+	defer finishOutput()
 	cmd.Env = roleEnv("proxy", dir, bin)
 	cmd.ExtraFiles = []*os.File{lease}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	startOutput()
 	control.Child, err = identity(cmd.Process.Pid)
 	if err == nil {
 		err = writeJSON(controlPath, control)
@@ -430,7 +434,13 @@ func proxy(dir string, s Session, recoverMode bool) error {
 		cmd.Wait()
 		return err
 	}
-	return cmd.Wait()
+	err = cmd.Wait()
+	finishOutput()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "\nTo continue with AutoDev, run:\n  autodev resume %s\n", s.ID)
+	return nil
 }
 
 func recoveryContext(dir string, s Session) string {
