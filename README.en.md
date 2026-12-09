@@ -1,0 +1,130 @@
+# AutoDev
+
+[简体中文](README.md) · English
+
+[![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
+
+**Coordinate development, review, and acceptance for a local Git project from the native Codex terminal.**
+
+AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one Codex session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
+
+The current version is the **v0.1.0 local candidate**. [Candidate release notes](docs/RELEASE_NOTES.md)
+
+## Quick start
+
+### Requirements
+
+- Linux kernel 5.3 or newer with access to pidfd and `/proc`. The candidate package targets Linux x86-64 (amd64).
+- Git and an authenticated Codex CLI on `PATH`. The target Git repository needs at least one commit and its own build and test tooling.
+- Go 1.23 or newer for source builds, as declared in `go.mod`. Verification with live Codex used Linux x86-64, kernel 7.0.0-44-generic, Codex CLI 0.174.0, Git 2.53.0, and Go 1.27.5. Other Codex versions are unverified. [Verification record](docs/VERIFICATION.md)
+
+### Install from source
+
+Run these commands from the AutoDev source directory. Add `~/.local/bin` to `PATH` if your shell cannot find the installed command.
+
+```bash
+mkdir -p dist
+CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
+install -Dm755 dist/autodev ~/.local/bin/autodev
+autodev --version
+```
+
+From the source directory, run `bash scripts/package-linux-amd64.sh` to build the Linux amd64 candidate package. [Packaging script](scripts/package-linux-amd64.sh)
+
+### Work in a project
+
+```bash
+cd /path/to/your/project
+autodev
+```
+
+Describe the goal in the Codex terminal or ask the Proxy to read an existing Markdown brief.
+
+> Add search to this project and follow its development conventions. Coordinate implementation, review, and testing, then start the candidate so I can try it.
+
+After a normal exit, AutoDev prints a resume command with the session ID. You can also run `autodev status` to find a session and `autodev resume [id]` to reopen it.
+
+## Demo
+
+[View the demo](docs/DEMO.md)
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Human["Developer"] <-->|Requests and feedback| Proxy["Proxy · native Codex TUI"]
+    Proxy <-->|CLI and JSON| CLI["AutoDev · Go CLI"]
+    CLI -->|Get and save thread ID| App["Short-lived Codex app-server"]
+    CLI -->|Create and integrate| Integration["Git integration worktree"]
+    CLI -->|Start on demand| Runner["AutoDev Runner"]
+    CLI -->|Record| State["Local XDG state and logs"]
+    Runner -->|codex exec| Worker["Worker · separate Git worktree"]
+    Runner -->|codex exec| Reviewer["Reviewer · exact Git revision, read-only"]
+    Integration -->|Source or artifact| Candidate["Local CLI, web, or desktop candidate"]
+    Runner -->|Manage process| Candidate
+    Candidate -->|Try locally| Human
+```
+
+AutoDev obtains and persists the Proxy thread ID using `thread/start` and `thread/name/set`, then opens the native TUI with `codex resume`. Workers and Reviewers run via `codex exec` and report thread IDs through JSONL events. Workers can use native Codex subagents within the configured limit. Reviewers inspect a pinned base and target commit under read-only policy and return a JSON Schema report.
+
+### Development and acceptance
+
+```mermaid
+flowchart TD
+    Request["Developer requests a change in the Codex TUI"] --> Plan["Proxy chooses tasks and baselines"]
+    Plan -->|Simple, low-risk work| Direct["Proxy edits in the integration tree"]
+    Plan -->|Delegated work| Work["Worker implements and tests in a separate worktree"]
+    Work --> Review["Reviewer checks the exact commit"]
+    Review -->|Defect found| Fix["Proxy coordinates a fix"]
+    Fix --> Work
+    Review -->|Pass or evidence-based disposition| Integrate["Proxy integrates the exact result"]
+    Integrate --> Verify["Test the integration tree and start a local candidate"]
+    Direct --> Verify
+    Verify --> Human{"Developer reviews that candidate"}
+    Human -->|Requests changes| Plan
+    Human -->|Explicitly accepts| Record["Record the accepted scope and commit"]
+    Record -->|Separate delivery authorization| Deliver["Check destination tip and accepted candidate"]
+```
+
+The integration worktree starts at the target project's HEAD, with uncommitted changes left in the original checkout. The Proxy schedules parallel work around dependencies and picks an appropriate integration baseline for dependent tasks. It typically resumes the original Worker for a fix and the original Reviewer to check the corrected commit. Integration uses Git cherry-pick and preserves Git's conflict state for resolution.
+
+## Common commands
+
+| Command | Purpose |
+| --- | --- |
+| `autodev [path]` | Start a session in the current or specified Git project. |
+| `autodev --approve-for-me [path]` | Start with Codex's native automatic approval reviewer. |
+| `autodev status [id]` | List sessions or inspect a specific session. |
+| `autodev resume [id]` | Resume the original Proxy thread. |
+| `autodev resume --recover [id]` | Open a replacement thread from retained context when native resume is unavailable. |
+| `autodev stop [--cancel \| --abandon] [id]` | Pause, cancel, or abandon a session while retaining results. Running candidates can be stopped separately. |
+| `autodev relocate ID PATH` | Reconnect a repository that has moved. |
+| `autodev clean [--apply] [id]` | List Worker worktrees eligible for cleanup. Add `--apply` to remove them. |
+| `autodev config [--edit]` | Show effective settings or open the user configuration for editing. |
+| `autodev tools` | List commands used by the Proxy. |
+
+## Configuration and permissions
+
+Defaults allow 3 concurrent Workers, 2 concurrent Reviewers, 2 native subagents per Worker, and 2 regular review-fix rounds per task. Visual review is enabled and desktop authorization defaults to temporary. Settings load in order from built-in defaults, the user file, the project's optional `.autodev.toml`, and the file named by `AUTODEV_CONFIG_FILE`. Project and invocation settings can only tighten the per-user Worker and Reviewer concurrency limits. Configuration and session data follow XDG, with defaults at `~/.config/autodev/config.toml` and `~/.local/share/autodev/sessions/`. [Example configuration](config.example.toml)
+
+AutoDev uses Codex's existing authentication, native sandbox, approvals, and hook trust. The Proxy can choose Worker and Reviewer models and reasoning effort. Omitted settings use Codex defaults for new runs and inherit the corresponding earlier settings on resume. If a Worker cannot commit under native permissions, the Proxy can inspect its changes and request native approval to commit explicitly listed files.
+
+The Proxy starts local candidates using the target project's own commands. Managed desktop automation follows project requirements and developer authorization, with one managed operation at a time per OS user. Screenshots provided to Codex may be sent to the model service. Acceptance of a specific scope and version is recorded separately from formal Git delivery authority. Remote operations and formal release require explicit authorization. [Behavior and implementation (中文)](docs/BEHAVIOR.md)
+
+## Verification and documentation
+
+Recorded live Codex exercises cover autonomous scheduling, parallel work, independent review, fixes in the original threads, and session recovery. Temporary projects also exercised a CLI, a loopback web service, a Tk window, and visual review of a synthetic window. Hands-on acceptance in a real project and recovery after a system reboot remain unverified. [Verification record (中文)](docs/VERIFICATION.md)
+
+Run these checks from the AutoDev source directory. The smoke test uses a Codex fixture with real Git and Linux processes.
+
+```bash
+go test ./...
+go vet ./...
+mkdir -p dist
+CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
+python3 tests/smoke.py ./dist/autodev
+```
+
+- [CI workflow](.github/workflows/ci.yml)
+- [Technical claims and source verification](docs/SOURCE_VERIFICATION.md)
+- [Changelog](CHANGELOG.md)

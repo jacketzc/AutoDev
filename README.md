@@ -1,174 +1,121 @@
 # AutoDev
 
-**Local multi-agent development with Codex.**
+简体中文 · [English](README.en.md)
 
-AutoDev 是一个面向 Linux 的本地多 Agent 协同开发工具。它以原生 Codex 为交互入口，由 Proxy 按需组织任务拆分、并行开发、独立审查、返工、集成和本地验收。
+[![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
-在已有提交的 Git 项目中运行 `autodev`，即可在 Codex 终端界面中提出需求和反馈。
+**在原生 Codex 终端中，协调本地 Git 项目的开发、审查和验收。**
 
-`Go` · `Linux` · `Codex CLI` · `Git Worktree`
+AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个 Codex 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
 
-> v0.1.0 候选版。核心协作流程已在临时项目中使用真实 Codex 验证。
-
-## 为什么选择 AutoDev？
-
-复杂需求往往涉及多个开发任务、审查和测试。AutoDev 让 Proxy 在同一 Codex 会话中协调这些工作。
-
-- **原生交互**沿用 Codex TUI、登录状态及模型配置。
-- **按需协同**让 Proxy 直接完成简单任务，按依赖关系委派复杂任务。
-- **独立开发与审查**通过独立的 Worker 工作树和针对指定提交的只读审查实现。
-- **审查返工**由 Proxy 根据审查意见安排修复与复审，其间可继续处理无关任务。
-- **本地验收**使用项目的桌面应用、Web 服务或 CLI 候选版本，可在原会话中反馈。
-- **会话恢复**保留开发成果和运行记录，退出后可继续原任务。
-- **零配置起步**沿用已有 Git 项目的开发规范和工具。
+当前版本为 **v0.1.0 本地候选**。 [候选发布说明](docs/RELEASE_NOTES.md)
 
 ## 快速开始
 
 ### 环境要求
 
-- Linux，内核 5.3 或更新版本，并具备 pidfd 支持。
-- Git 和已登录的 Codex CLI，均需可从 `PATH` 调用。
-- 源码构建需要 Go 1.23 或更新版本。
-- 目标 Git 项目至少包含一个提交，并具备自身的构建及测试环境。
+- Linux 内核 5.3 或更新版本，运行环境需允许使用 pidfd 并可读取 `/proc`。候选包面向 Linux x86-64（amd64）。
+- Git 和已登录的 Codex CLI 均可从 `PATH` 调用。目标项目至少包含一个提交，并具备自己的构建和测试环境。
+- 从源码构建需要 Go 1.23 或更新版本，按 `go.mod` 声明。真实 Codex 验证环境为 Linux x86-64、内核 7.0.0-44-generic、Codex CLI 0.174.0、Git 2.53.0 和 Go 1.27.5。其他 Codex 版本尚未验证。 [验证记录](docs/VERIFICATION.md)
 
-真实 Codex 验证使用 Linux x86-64、Codex CLI 0.174.0 和 Git 2.53.0。
+### 从源码安装
 
-### 安装
+在 AutoDev 源码目录运行以下命令。若终端找不到安装后的命令，请将 `~/.local/bin` 加入 `PATH`。
 
 ```bash
-git clone https://github.com/jacketzc/AutoDev.git
-cd AutoDev
-
 mkdir -p dist
 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 install -Dm755 dist/autodev ~/.local/bin/autodev
-
 autodev --version
 ```
 
-如果终端找不到 `autodev`，请确保 `~/.local/bin` 已加入 `PATH`。
+在源码目录运行 `bash scripts/package-linux-amd64.sh` 可构建 Linux amd64 候选包。 [打包脚本](scripts/package-linux-amd64.sh)
 
-### 开始开发
+### 在目标项目中使用
 
 ```bash
 cd /path/to/your/project
 autodev
 ```
 
-进入原生 Codex 界面后，可以直接提出这样的需求。
+在 Codex 终端中描述目标，也可以请 Proxy 读取已有的 Markdown 任务书。
 
-> 为当前项目增加搜索功能，遵循已有开发规范。自行安排开发、审查和测试，完成后启动候选软件供我验收。
+> 为当前项目增加搜索功能，遵循项目开发规范。安排开发、审查和测试，然后启动候选版本供我验收。
 
-也可以让 Proxy 读取已有的 Markdown 任务书或设计资源包。若对结果不满意，直接在当前会话中提出修改意见，无需重新创建整个开发任务。
+正常退出时，AutoDev 会显示带会话 ID 的恢复命令。也可以在目标项目中执行 `autodev status` 查找会话，再用 `autodev resume [id]` 恢复。
 
-退出后，可以继续此前的开发：
+## 演示
 
-```bash
-autodev status
-autodev resume
-```
+[查看演示](docs/DEMO.md)
 
 ## 架构
 
 ```mermaid
 flowchart TD
-    H["Human · 开发者"] <-->|需求与反馈| P["Proxy Codex<br/>原生 TUI · 任务调度"]
-    P <-->|CLI / JSON| A["AutoDev · Go CLI<br/>进程 · Git · 并发 · 会话"]
-
-    subgraph Agents ["按需启动的 Codex Agent"]
-        direction LR
-        W["Worker × N<br/>独立 Worktree"]
-        R["Reviewer × N<br/>只读审查"]
-        S["原生 Sub Agent"]
-        W -->|按需委派| S
-    end
-
-    A <-->|codex exec| W
-    A <-->|codex exec| R
-    A -->|集成有效成果| G["集成 Worktree"]
-    A --> D["本地状态与日志<br/>JSON / XDG"]
-    G -->|"构建与启动"| V["本地候选软件"]
-    A -->|"托管候选进程"| V
-    V -->|实际验收| H
+    Human["开发者"] <-->|需求与反馈| Proxy["Proxy · 原生 Codex TUI"]
+    Proxy <-->|CLI 与 JSON| CLI["AutoDev · Go CLI"]
+    CLI -->|获取并保存线程 ID| App["短时运行的 Codex app-server"]
+    CLI -->|创建与集成| Integration["Git 集成工作树"]
+    CLI -->|按需启动| Runner["AutoDev Runner"]
+    CLI -->|记录| State["XDG 本地状态与日志"]
+    Runner -->|codex exec| Worker["Worker · 独立 Git 工作树"]
+    Runner -->|codex exec| Reviewer["Reviewer · 指定 Git 版本，只读"]
+    Integration -->|源码或产物| Candidate["本地 CLI、Web 或桌面候选"]
+    Runner -->|托管| Candidate
+    Candidate -->|本地验收| Human
 ```
 
-| 角色 | 职责 |
-| --- | --- |
-| Human | 提出需求、反馈实际效果、决定验收与正式交付。 |
-| Proxy | 分析需求、拆分任务、选择模型及思考强度、协调开发与审查、集成成果。 |
-| Worker | 在独立工作树中实现功能、运行测试并交付代码，按需使用原生子 Agent。 |
-| Reviewer | 对明确的代码版本独立审查，提供缺陷、验证证据及结构化结论。 |
-| AutoDev | 提供进程管理、并发控制、Git Worktree、结果记录与会话恢复等确定性工具。 |
+AutoDev 通过 `thread/start` 和 `thread/name/set` 获取并持久化 Proxy 线程 ID，再用 `codex resume` 打开原生 TUI。Worker 和 Reviewer 通过 `codex exec` 运行，线程 ID 来自 JSONL 事件。Worker 可按配置使用 Codex 原生子 Agent。Reviewer 对指定的基线与目标提交进行只读审查，并按 JSON Schema 返回报告。
 
-Proxy 根据任务依赖和验证结果决定工作顺序，AutoDev 提供相应的 Git、进程和状态操作。
+### 开发与验收流程
 
-## 实现原理
+```mermaid
+flowchart TD
+    Request["开发者在 Codex TUI 中提出需求"] --> Plan["Proxy 选择任务与基线"]
+    Plan -->|简单、低风险| Direct["Proxy 在集成树直接修改"]
+    Plan -->|委派| Work["Worker 在独立工作树实现并验证"]
+    Work --> Review["Reviewer 审查指定提交"]
+    Review -->|发现实际缺陷| Fix["Proxy 安排返工"]
+    Fix --> Work
+    Review -->|通过或基于证据完成处置| Integrate["Proxy 集成指定成果"]
+    Integrate --> Verify["验证集成树并启动本地候选"]
+    Direct --> Verify
+    Verify --> Human{"开发者验收该版本"}
+    Human -->|反馈修改| Plan
+    Human -->|明确认可| Record["记录认可的范围和提交"]
+    Record -->|另有明确交付授权| Deliver["核对目标分支 tip 与已认可的候选版本"]
+```
 
-### 原生 Codex 会话
-
-AutoDev 通过短时运行的官方 `codex app-server` 获取并持久化准确的线程 ID，随后使用 `codex resume` 打开原生 TUI，并注入 Proxy 角色指令。Worker 和 Reviewer 复用 `codex exec` 执行层，从 JSONL 事件读取线程 ID 和运行状态。Reviewer 以只读权限执行，并按 JSON Schema 输出审查报告。
-
-Proxy 可根据任务复杂度、风险及效率选择 Worker、Reviewer 的模型和思考强度；未显式指定时，使用 Codex 默认设置。恢复 Agent 时优先复用此前显式指定的参数，也允许覆盖。模型调用、认证及原生权限仍由 Codex 处理。
-
-### Git Worktree 与审查闭环
-
-每个开发会话从目标项目的 HEAD 提交创建独立的集成 Worktree，原工作树的未提交改动留在原处。Worker 从选定的基线提交创建自己的 Worktree。Reviewer 审查指定基线与成果提交之间的改动。发现缺陷时，Proxy 可恢复原 Worker 和 Reviewer 线程，针对修订提交复审。
-
-通过审查的成果按需要逐步集成，相关依赖任务可以从新的集成基线继续开发。集成采用 Git cherry-pick 等原生能力；发生冲突时保留 Git 冲突状态，供 Proxy 处理和验证。
-
-### 进程与状态恢复
-
-非交互式执行实例由同一 AutoDev 二进制中的轻量 Runner 按需托管，使用 Linux 原生进程管理能力协调并发、停止和回收。运行记录、任务、成果引用和日志保存在用户数据目录中。
-
-恢复时重新核对 Codex 线程、Git 状态和操作系统进程。
+集成工作树从目标项目的 HEAD 建立，原工作树里的未提交改动留在原处。Proxy 根据依赖关系安排并行工作，为下游任务选择适用的集成基线。通常恢复原 Worker 线程返工，再让原 Reviewer 审查修订后的准确提交。集成使用 Git cherry-pick，发生冲突时保留 Git 状态供处理。
 
 ## 常用命令
 
 | 命令 | 用途 |
 | --- | --- |
-| `autodev [path]` | 在当前或指定 Git 项目启动新的开发会话。 |
-| `autodev --approve-for-me` | 使用 Codex 原生自动审批审查器启动。 |
-| `autodev resume [id]` | 恢复指定或选中的已有开发会话。 |
-| `autodev resume --recover [id]` | 原生会话不可恢复时，利用保留信息创建替代会话。 |
-| `autodev status [id]` | 查看会话列表或指定会话详情。 |
-| `autodev stop [id]` | 暂停开发会话，中断 Proxy、Worker、Reviewer 和受管桌面操作。 |
-| `autodev config [--edit]` | 查看当前有效配置，或用 `--edit` 编辑用户配置。 |
-| `autodev clean [id]` | 检查可安全释放的 Worker 工作树。 |
-| `autodev clean --apply [id]` | 移除经检查符合清理条件的 Worker 工作树。 |
-| `autodev tools` | 查看供 Proxy 使用的内部工具。 |
+| `autodev [path]` | 在当前或指定 Git 项目启动会话。 |
+| `autodev --approve-for-me [path]` | 以 Codex 原生自动审批审查器启动。 |
+| `autodev status [id]` | 查看会话列表或指定会话的详情。 |
+| `autodev resume [id]` | 恢复原 Proxy 线程。 |
+| `autodev resume --recover [id]` | 原生线程无法恢复时，利用留存信息创建替代线程。 |
+| `autodev stop [--cancel \| --abandon] [id]` | 暂停、取消或放弃开发会话，并保留成果。运行中的候选应用可单独停止。 |
+| `autodev relocate ID PATH` | 重新关联已移动的 Git 仓库。 |
+| `autodev clean [--apply] [id]` | 查看可清理的 Worker 工作树。添加 `--apply` 执行清理。 |
+| `autodev config [--edit]` | 显示有效配置，或打开用户配置文件编辑。 |
+| `autodev tools` | 查看供 Proxy 使用的命令。 |
 
-Worker 因原生权限无法提交时，Proxy 可先检查改动，再经原生审批提交指定文件。
+## 配置与权限
 
-## 配置
+内置默认值为 3 个并行 Worker、2 个并行 Reviewer、每个 Worker 2 个原生子 Agent、每个任务 2 轮常规返工，默认允许视觉审查并采用临时桌面授权。配置依次由内置默认值、用户文件、项目根目录的 `.autodev.toml` 和 `AUTODEV_CONFIG_FILE` 指定的文件覆盖。项目和单次调用只能收紧用户级 Worker、Reviewer 并发上限。配置及数据使用 XDG 目录，默认路径为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。 [配置示例](config.example.toml)
 
-AutoDev 提供内置默认值，无需创建配置文件即可运行。
+AutoDev 沿用 Codex 的登录状态、原生沙盒、审批和 Hook 信任。Proxy 可为 Worker 和 Reviewer 指定模型及思考强度，新任务在省略参数时使用 Codex 默认值，恢复时沿用对应的先前设置。Worker 因原生权限无法提交时，Proxy 可检查后通过原生审批提交明确列出的文件。
 
-```toml
-max_workers = 3
-max_reviewers = 2
-max_subagents_per_worker = 2
-max_review_retries = 2
-allow_visual_review = true
-desktop_control = "temporary"
-```
-
-Worker 与 Reviewer 的并发上限按系统用户分别计算。返工次数按开发任务累计，即使更换 Agent 或模型也沿用已有次数。正常次数用完后，明确提出新方案才可再补救一次。`max_review_retries = 0` 关闭自动返工和额外补救。
-
-桌面控制支持 `temporary`（临时授权）、`session`（活动 Proxy 会话期间授权）及 `disabled`（禁用）。`allow_visual_review` 控制 Reviewer 是否可以接收图像。真实桌面操作需要单独授权，并须遵循项目的测试要求。
-
-配置按内置默认值、用户配置、项目根目录的可选 `.autodev.toml`、`AUTODEV_CONFIG_FILE` 指定的本次配置依次覆盖。项目和本次配置只能收紧用户级并发上限。用户配置和会话数据遵循 XDG 目录约定，默认路径分别为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。
-
-## 权限与设计边界
-
-AutoDev 依赖 Codex 原生沙盒和审批。Git Worktree 隔离各任务的文件改动，进程访问权限由 Codex 和操作系统控制。构建和运行使用目标项目的工具，并遵循项目要求和开发者授权。
-
-受管桌面操作按用户互斥。提供给 Codex 的截图可能发送到模型服务。候选版本由开发者验收，正式 Git 交付和远程推送需要开发者明确授权。
+Proxy 使用目标项目自己的命令启动本地候选。桌面自动化遵循项目要求和开发者授权，并在同一系统用户下互斥。提供给 Codex 的截图可能发送给模型服务。开发者对具体范围和版本的认可以及正式 Git 交付授权分别记录，远程操作和正式发布需要明确授权。 [使用与实现](docs/BEHAVIOR.md)
 
 ## 验证与文档
 
-真实 Codex 验证覆盖 Proxy 自主调度、并行开发、独立审查、同线程返工和会话恢复。临时项目验证了 CLI、Web 服务和桌面窗口的候选运行，并用真实 Reviewer 审查了测试窗口截图。实际项目的人工验收和系统重启后的恢复仍待验证。
+已记录的真实 Codex 演练覆盖自主调度、并行工作、独立审查、同线程返工和会话恢复。临时项目还验证了 CLI、回环 Web 服务、Tk 窗口和针对合成窗口的视觉审查。实际项目的人工验收及系统重启后的恢复仍待验证。 [验证记录](docs/VERIFICATION.md)
 
-在源码目录运行以下检查。冒烟测试使用 Codex 测试替身和实际 Git、Linux 进程。
+在 AutoDev 源码目录执行以下检查。冒烟测试使用 Codex 测试替身以及真实 Git 和 Linux 进程。
 
 ```bash
 go test ./...
@@ -178,7 +125,6 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 python3 tests/smoke.py ./dist/autodev
 ```
 
-- [使用与实现](docs/BEHAVIOR.md)
-- [验证记录](docs/VERIFICATION.md)
-- [配置示例](config.example.toml)
+- [CI 工作流](.github/workflows/ci.yml)
+- [技术说明与源码核对](docs/SOURCE_VERIFICATION.md)
 - [更新记录](CHANGELOG.md)

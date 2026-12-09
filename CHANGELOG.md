@@ -1,10 +1,22 @@
-# 更新记录
+# Changelog / 更新记录
 
-## v0.1.0 本地候选
+## Unreleased / 尚未发布
 
-- 新建与精确恢复原生 Codex 会话，按实际 Git HEAD 准备独立集成 Worktree。
-- 独立 Worker 和只读 Reviewer、用户级并发限制、逻辑任务返工计数、逐步集成与冲突保留。
-- 管理本地 CLI、Web、桌面候选实例，记录准确版本和人工认可范围。
-- 支持会话暂停与取消、损坏状态备份恢复、仓库移动后的显式重关联和按需清理。
+- Added English and Simplified Chinese GitHub documentation covering setup, architecture, the review and acceptance workflow, and verified compatibility.
+- Added a source verification record, GitHub metadata suggestions, and a licensing audit for the maintainer.
+- 新增英文与简体中文 GitHub 文档，涵盖安装、架构、审查与验收流程以及已验证的兼容性。
+- 新增源码核对记录、GitHub 元数据建议和供维护者决策的许可审计。
 
-- 联合评审补齐原生 Proxy 自主闭环、上下文压缩、单窗口视觉审查和本地 Git 中断核对。将显式文件的提交和结果登记合并到一次原生审批申请，重启预检失败时保留原候选。
+## v0.1.0 local candidate / 本地候选
+
+- Start and resume the original native Codex Proxy thread. After a normal exit, AutoDev prints `autodev resume ID`.
+- Develop in independent Worker worktrees, review pinned commits with read-only Reviewers, and integrate incrementally with native Git conflict handling. The Proxy can set the model and reasoning effort per Worker or Reviewer. An explicit-path capture can commit and record a Worker result in one approved operation.
+- Manage local CLI, web, and desktop candidates. Record the exact accepted commit and scope separately from delivery authorization. Validate a candidate's restart command and worktree before stopping the existing instance.
+- Pause or cancel sessions, recover saved context and backed-up state, reconnect a moved repository, and check for safe Worker worktree cleanup.
+
+- 启动并恢复原生 Codex Proxy 线程，正常退出时显示 `autodev resume ID`。
+- 使用独立 Worker 工作树开发，由只读 Reviewer 审查指定提交，渐进集成并保留 Git 冲突状态。Proxy 可按 Agent 指定模型和思考强度。经原生审批，可一次提交指定文件并登记 Worker 成果。
+- 托管本地 CLI、Web 和桌面候选，分别记录具体版本与范围的验收认可和交付授权。重启时先检查命令与工作树，再停止原候选。
+- 支持暂停或取消会话、从保留的上下文和备份恢复、重新关联移动后的仓库并检查可安全清理的 Worker 工作树。
+
+The candidate review exercised autonomous Proxy workflows, native context compaction, visual review of a single test window, and recovery decisions after an interrupted push to a local test repository. [Verification record / 验证记录](docs/VERIFICATION.md)
