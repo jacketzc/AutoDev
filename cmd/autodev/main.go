@@ -421,17 +421,32 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	defer fmt.Fprintf(os.Stderr, "\nTo continue with AutoDev, run:\n  autodev resume %s\n", s.ID)
 	control.Child, err = identity(cmd.Process.Pid)
 	if err == nil {
 		err = writeJSON(controlPath, control)
 	}
 	if err != nil {
 		cmd.Process.Signal(unix.SIGINT)
-		cmd.Wait()
+	}
+	waitErr := cmd.Wait()
+	printProxyResumeHint(s.ID, waitErr != nil)
+	if err != nil {
 		return err
 	}
-	return cmd.Wait()
+	return waitErr
+}
+
+func printProxyResumeHint(id string, abnormal bool) {
+	start, next := "\n", "\n"
+	if abnormal {
+		if _, err := unix.IoctlGetTermios(int(os.Stderr.Fd()), unix.TCGETS); err == nil {
+			// The terminal clamps the cursor to the bottom of the screen. Scroll
+			// past the old TUI and use CR explicitly if output is still in raw mode.
+			next = "\r\n\x1b[2K"
+			start = "\x1b[9999;1H" + next
+		}
+	}
+	fmt.Fprintf(os.Stderr, "%sTo continue with AutoDev, run:%s  autodev resume %s%s", start, next, id, next)
 }
 
 func recoveryContext(dir string, s Session) string {
