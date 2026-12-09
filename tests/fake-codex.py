@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Deterministic Codex stand-in for CLI, Git and lifecycle tests."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+args = sys.argv[1:]
+
+def emit(record):
+    print(json.dumps(record), flush=True)
+
+if args[0] == "app-server":
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request["method"]
+        if "id" not in request:
+            continue
+        out = {}
+        if method == "thread/start":
+            out = {"thread": {"id": str(uuid.uuid4()), "cwd": request["params"]["cwd"]}}
+        emit({"id": request["id"], "result": out})
+elif args[0] == "resume":
+    Path(os.environ["AUTODEV_TEST_TRACE"]).open("a").write(args[-1] + "\n")
+    if sentinel := os.getenv("AUTODEV_TEST_PROXY_EXIT"):
+        while not Path(sentinel).exists():
+            time.sleep(.05)
+elif args[0] == "exec":
+    prompt = sys.stdin.read()
+    thread = args[-2] if args[1] == "resume" else str(uuid.uuid4())
+    emit({"type": "thread.started", "thread_id": thread})
+    emit({"type": "turn.started"})
+    if "HOLD" in prompt:
+        time.sleep(30)
+    if "FAIL_RUNTIME" in prompt:
+        emit({"type": "turn.failed"})
+        sys.exit(4)
+    out = Path(args[args.index("-o") + 1])
+    if "--output-schema" in args:
+        schema = json.loads(Path(args[args.index("--output-schema")+1]).read_text())
+        assert schema["properties"]["verdict"]["enum"][0]=="PASS"
+        if "BROKEN_REPORT" in prompt:
+            out.write_text("invalid JSON")
+        elif "KNOWN_DEFECT" in prompt:
+            out.write_text(json.dumps({"verdict":"CHANGES_REQUIRED","verification":"compared contents",
+                                       "findings":[{"severity":"major","summary":"fixture mismatch","evidence":"line 1"}]}))
+        else:
+            out.write_text(json.dumps({"verdict":"PASS","findings":[],"verification":"compared contents"}))
+    else:
+        task = prompt.split("Task ID: ", 1)[1].splitlines()[0]
+        path = "shared.txt" if "CONFLICT" in prompt else task + ".txt"
+        Path(path).write_text(prompt.splitlines()[-1] + "\n")
+        subprocess.run(["git","add",path],check=True)
+        subprocess.run(["git","commit","-qm","worker change"],check=True)
+        out.write_text("Ran a fixture check.")
+    emit({"type":"future_event"})
+    emit({"type":"turn.completed"})
+else:
+    sys.exit(2)

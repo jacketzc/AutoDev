@@ -1,0 +1,455 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+type process struct {
+	PID   int
+	Start uint64
+	Boot  string
+}
+
+type procInfo struct {
+	Start   uint64
+	Session int
+	State   string
+}
+
+func proc(pid int) (procInfo, error) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return procInfo{}, err
+	}
+	end := strings.LastIndexByte(string(data), ')')
+	if end < 0 {
+		return procInfo{}, errors.New("invalid process stat")
+	}
+	fields := strings.Fields(string(data[end+1:]))
+	if len(fields) < 20 {
+		return procInfo{}, errors.New("short process stat")
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return procInfo{}, err
+	}
+	sid, err := strconv.Atoi(fields[3])
+	return procInfo{start, sid, fields[0]}, err
+}
+
+func bootID() string {
+	id, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	return strings.TrimSpace(string(id))
+}
+
+func identity(pid int) (process, error) {
+	p, err := proc(pid)
+	if err != nil {
+		return process{}, err
+	}
+	boot := bootID()
+	if boot == "" {
+		return process{}, errors.New("boot identity unavailable")
+	}
+	return process{pid, p.Start, boot}, nil
+}
+
+func (p process) alive() bool {
+	current, err := proc(p.PID)
+	return p.PID > 0 && p.Boot != "" && bootID() == p.Boot && err == nil && current.State != "Z" && current.Start == p.Start
+}
+
+func (p process) send(sig unix.Signal) error {
+	if !p.alive() {
+		return os.ErrProcessDone
+	}
+	fd, err := unix.PidfdOpen(p.PID, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if !p.alive() {
+		return os.ErrProcessDone
+	}
+	return unix.PidfdSendSignal(fd, sig, nil, 0)
+}
+
+func runtimeDir() (string, error) {
+	// One lock namespace per OS user, even with different XDG data directories.
+	path := filepath.Join("/tmp", fmt.Sprintf("autodev-runtime-%d", os.Getuid()))
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return "", err
+	}
+	if st.Uid != uint32(os.Getuid()) || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&0777 != 0700 {
+		return "", fmt.Errorf("%s is not a private directory owned by the current user", path)
+	}
+	return path, nil
+}
+
+func treeLock(tree string) (*os.File, error) {
+	root, err := runtimeDir()
+	if err != nil {
+		return nil, err
+	}
+	return lock(filepath.Join(root, "tree-"+hashKey(tree)), false)
+}
+
+func acquireSlot(role, project string, effective, global int) (*os.File, error) {
+	root, err := runtimeDir()
+	if err != nil {
+		return nil, err
+	}
+	gate, err := lock(filepath.Join(root, "allocate-"+role), true)
+	if err != nil {
+		return nil, err
+	}
+	defer gate.Close()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	prefix := "slot-" + role + "-"
+	active, projectActive := 0, 0
+	projectPrefix := prefix + hashKey(project) + "-"
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			f, err := lock(filepath.Join(root, entry.Name()), false)
+			if errors.Is(err, errBusy) {
+				active++
+				if strings.HasPrefix(entry.Name(), projectPrefix) {
+					projectActive++
+				}
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			f.Close()
+		}
+	}
+	if active >= global || projectActive >= effective {
+		return nil, fmt.Errorf("%s_slots_busy: %d / %d active", role, active, global)
+	}
+	for n := 0; n <= active; n++ {
+		f, err := lock(filepath.Join(root, projectPrefix+strconv.Itoa(n)), false)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, errBusy) {
+			return nil, err
+		}
+	}
+	return nil, errBusy
+}
+
+func launch(dir string, r Run, env []string, guards ...*os.File) error {
+	path := runDir(dir, r.ID)
+	if err := os.Mkdir(path, 0700); err != nil {
+		return err
+	}
+	lease, err := lock(filepath.Join(path, "lease"), false)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	if err := writeJSON(filepath.Join(path, "run.json"), r); err != nil {
+		return err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log, err := os.OpenFile(filepath.Join(path, "runner.stderr"), os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	files := append([]*os.File{lease}, guards...)
+	cmd := exec.Command(bin, "_run", dir, r.ID, strconv.Itoa(len(files)))
+	cmd.Stderr = log
+	cmd.Env = env
+	cmd.ExtraFiles = files
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		writeJSON(filepath.Join(path, "result.json"), Result{Exit: -1, Error: err.Error(), Finished: time.Now()})
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+type RunStatus struct {
+	Run
+	Status   string
+	Identity *process `json:",omitempty"`
+	Result   *Result  `json:",omitempty"`
+	Captured string   `json:",omitempty"`
+}
+
+func runStatus(dir string, r Run) (RunStatus, error) {
+	status := RunStatus{Run: r, Status: "interrupted"}
+	status.Prompt = ""
+	path := runDir(dir, r.ID)
+	f, err := lock(filepath.Join(path, "lease"), false)
+	if errors.Is(err, errBusy) {
+		status.Status = "starting"
+		var p process
+		if readJSON(filepath.Join(path, "runner.json"), &p) == nil {
+			status.Identity = &p
+			status.Status = "running"
+			if !p.alive() {
+				status.Status = "ownership_unknown"
+			}
+		}
+		if _, err := os.Stat(filepath.Join(path, "stop.json")); err == nil && status.Status != "ownership_unknown" {
+			status.Status = "stopping"
+		}
+		return status, nil
+	}
+	if err != nil {
+		return status, err
+	}
+	defer f.Close()
+	var result Result
+	if r.Role == "worker" {
+		readJSON(filepath.Join(path, "captured.json"), &status.Captured)
+	}
+	if readJSON(filepath.Join(path, "result.json"), &result) == nil && !result.Finished.IsZero() {
+		status.Status = "finished"
+		status.Result = &result
+	}
+	return status, nil
+}
+
+func active(status RunStatus) bool {
+	return status.Status != "finished" && status.Status != "interrupted"
+}
+
+func stopRun(dir string, r Run, why string) error {
+	path := runDir(dir, r.ID)
+	status, err := runStatus(dir, r)
+	if err != nil {
+		return err
+	}
+	if !active(status) {
+		return nil
+	}
+	if err := writeJSON(filepath.Join(path, "stop.json"), why); err != nil {
+		return err
+	}
+	if status.Identity == nil {
+		return nil
+	}
+	if err = status.Identity.send(unix.SIGUSR1); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
+}
+
+// The runner owns a Linux session. Commands that intentionally daemonize into a
+// different session are outside its lifetime; managed commands stay foreground.
+func members(sid int) []process {
+	entries, _ := os.ReadDir("/proc")
+	var result []process
+	boot := bootID()
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		current, err := proc(pid)
+		if err == nil && current.Session == sid && current.State != "Z" {
+			result = append(result, process{pid, current.Start, boot})
+		}
+	}
+	return result
+}
+
+func runProcess(dir, id string, nfiles int) error {
+	if nfiles < 1 || nfiles > 6 {
+		return errors.New("invalid runner lease descriptors")
+	}
+	var files []*os.File
+	for i := 0; i < nfiles; i++ {
+		f := os.NewFile(uintptr(3+i), "lease")
+		files = append(files, f)
+		defer f.Close()
+	}
+	r, err := loadRun(dir, id)
+	if err != nil {
+		return err
+	}
+	s, err := loadSession(dir)
+	if err != nil {
+		return err
+	}
+	path := runDir(dir, id)
+	result := Result{Exit: -1}
+	defer func() {
+		result.Finished = time.Now()
+		if err := writeJSON(filepath.Join(path, "result.json"), result); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	fail := func(err error) error { result.Error = err.Error(); return nil }
+	control := make(chan os.Signal, 1)
+	signal.Notify(control, unix.SIGUSR1, unix.SIGTERM, unix.SIGINT)
+	defer signal.Stop(control)
+	p, err := identity(os.Getpid())
+	if err != nil {
+		return fail(err)
+	}
+	if info, err := proc(p.PID); err != nil || info.Session != p.PID {
+		return fail(errors.New("runner lacks its own process session"))
+	}
+	if err := writeJSON(filepath.Join(path, "runner.json"), p); err != nil {
+		return fail(err)
+	}
+	stopping := func() bool {
+		if _, err := os.Stat(filepath.Join(path, "stop.json")); err == nil {
+			return true
+		}
+		if r.Role == "desktop" && !r.Owner.alive() {
+			return true
+		}
+		if r.Role == "desktop" {
+			c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+			var auth desktopGrant
+			return err != nil || c.Desktop == "disabled" ||
+				readJSON(filepath.Join(dir, "desktop.json"), &auth) != nil || auth.Token != r.ProxyToken ||
+				auth.Mode != c.Desktop
+		}
+		return false
+	}
+	if stopping() {
+		result.Stopped = true
+		return nil
+	}
+	if len(r.Args) == 0 {
+		return fail(errors.New("empty managed command"))
+	}
+	if err := verifyTree(s.Project, r.Tree); err != nil {
+		return fail(err)
+	}
+	stdout, err := os.OpenFile(filepath.Join(path, "stdout"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return fail(err)
+	}
+	defer stdout.Close()
+	stderr, err := os.OpenFile(filepath.Join(path, "stderr"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return fail(err)
+	}
+	defer stderr.Close()
+	cmd := exec.Command(r.Args[0], r.Args[1:]...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = r.Tree, stdout, stderr
+	cmd.ExtraFiles = files
+	if r.Role == "worker" || r.Role == "reviewer" {
+		cmd.Stdin = strings.NewReader(r.Prompt)
+	}
+	if err = cmd.Start(); err != nil {
+		return fail(err)
+	}
+	wait := make(chan error, 1)
+	go func() { wait <- cmd.Wait() }()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	var ended, stoppingSince time.Time
+	done := false
+	signaled := make(map[process]unix.Signal)
+	for {
+		select {
+		case err = <-wait:
+			done = true
+			ended = time.Now()
+			result.Exit = cmd.ProcessState.ExitCode()
+			if err != nil {
+				result.Error = err.Error()
+			}
+		case <-control:
+			result.Stopped = true
+		case <-ticker.C:
+		}
+		if stopping() {
+			result.Stopped = true
+		}
+		if result.Stopped && stoppingSince.IsZero() {
+			stoppingSince = time.Now()
+		}
+		if done || !stoppingSince.IsZero() {
+			live := members(p.PID)
+			if done && len(live) == 0 {
+				break
+			}
+			since := stoppingSince
+			if since.IsZero() {
+				since = ended
+			}
+			sig := unix.SIGINT
+			if time.Since(since) > 2*time.Second {
+				sig = unix.SIGTERM
+			}
+			if time.Since(since) > 4*time.Second {
+				sig = unix.SIGKILL
+			}
+			for _, child := range live {
+				if signaled[child] != sig && child.send(sig) == nil {
+					signaled[child] = sig
+				}
+			}
+		}
+	}
+	if r.Role == "worker" || r.Role == "reviewer" {
+		result.Thread, result.Turn = executionEvents(filepath.Join(path, "stdout"))
+		result.Head, err = head(r.Tree)
+		if err != nil {
+			result.Issue = err.Error()
+			return nil
+		}
+		result.Dirty, err = dirty(r.Tree)
+		if err != nil {
+			result.Issue = err.Error()
+			return nil
+		}
+		if r.Role == "worker" && result.Head != r.Base && ancestor(r.Tree, r.Base, result.Head) {
+			if err := retain(r.Tree, s.ID, r.ID, result.Head); err != nil {
+				result.Issue = "could not create result reference: " + err.Error()
+			}
+		}
+		if r.Role == "reviewer" {
+			switch {
+			case result.Head != r.Head || result.Dirty:
+				result.Issue = "reviewed tree changed during execution"
+			case result.Exit != 0 || result.Turn != "turn.completed" || result.Thread == "" || result.Stopped:
+				result.Issue = "review execution did not complete"
+			default:
+				result.Review, err = readReview(filepath.Join(path, "message"))
+				if err != nil {
+					result.Issue = "review output unavailable: " + err.Error()
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func resolveCommand(tree, command string) (string, error) {
+	if strings.ContainsRune(command, '/') && !filepath.IsAbs(command) {
+		command = filepath.Join(tree, command)
+	}
+	return exec.LookPath(command)
+}

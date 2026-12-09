@@ -1,0 +1,497 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const usage = `AutoDev v0.1.0
+  autodev [path]                  start a native Codex session in a Git project
+  autodev resume [id]             resume the exact Proxy thread
+  autodev resume --recover [id]   open a replacement thread using retained context
+  autodev relocate ID PATH        reconnect a moved Git repository
+  autodev status [id]             list local sessions or inspect one
+  autodev stop [--cancel | --abandon] [id]
+                                   pause, cancel or abandon a session and preserve results
+  autodev clean [--apply] [id]    inspect or remove safely integrated worktrees
+  autodev config [--edit]        show effective TOML or edit the user file
+  autodev tools                   describe Proxy commands
+  autodev --version
+Use --approve-for-me as a prefix to use native Codex automatic approval review.
+Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
+
+const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
+  agent start worker --task NAME --prompt TEXT [--base COMMIT] [--model NAME] [--effort LEVEL]
+  agent start reviewer --for WORKER_RUN --prompt TEXT [--image FILE]
+  agent resume RUN --prompt TEXT [--fix | --remedy REASON]
+  agent start worker --task NAME --prompt TEXT [--fix | --remedy REASON]   new Codex thread on the same task
+  agent status [RUN]
+  agent result RUN
+  agent capture RUN                 record an explicit Proxy commit in the worker tree
+  agent wait [--any] [--timeout 15m] RUN...
+  agent stop RUN
+  git integrate --from WORKER_RUN [--review REVIEW_RUN | --reason EVIDENCE]
+  git integrate --from WORKER_RUN ... [--resolved COMMIT | --retry]
+  session record --kind requirement|disposition|acceptance|delivery|pause|complete --text TEXT [--task NAME] [--run RUN] [--commit COMMIT]
+  session round --task NAME [--remedy REASON]   count an actual Proxy defect-fix round
+  preview start [--source | --artifact] -- COMMAND ARGS...
+  preview status [RUN]
+  preview stop RUN
+  preview restart RUN
+  desktop grant --scope TEXT       only after temporary Human consent, or when session mode applies
+  desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
+  desktop revoke
+Use --file FILE instead of --prompt to read an ordinary task file.
+For Reviewer specify an exact worker run. For standalone integration review use
+  agent start reviewer --head COMMIT --base COMMIT --prompt TEXT.
+Use your native approval mechanism when an operation needs access outside the
+current Codex sandbox. Never start approval-dependent operations from a Worker.`
+
+func emit(v any) error { return writeOutput(os.Stdout, v) }
+
+func main() {
+	args := os.Args[1:]
+	if err := dispatch(args); err != nil {
+		if len(args) > 0 && (args[0] == "agent" || args[0] == "git" || args[0] == "session" || args[0] == "preview" || args[0] == "desktop") {
+			emit(map[string]any{"ok": false, "error": err.Error()})
+		} else {
+			fmt.Fprintln(os.Stderr, "autodev:", err)
+		}
+		os.Exit(1)
+	}
+}
+
+func dispatch(args []string) error {
+	if len(args) == 0 {
+		return startSession(".")
+	}
+	if args[0] == "--approve-for-me" {
+		if err := os.Setenv("AUTODEV_NATIVE_AUTO_REVIEW", "1"); err != nil {
+			return err
+		}
+		return dispatch(args[1:])
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Println(usage)
+	case "--version", "version":
+		fmt.Println("autodev v" + version)
+	case "tools":
+		fmt.Println(toolHelp)
+	case "_run":
+		if len(args) != 4 {
+			return errors.New("invalid runner arguments")
+		}
+		n, err := strconv.Atoi(args[3])
+		if err != nil {
+			return err
+		}
+		return runProcess(args[1], args[2], n)
+	case "resume":
+		recoverMode, rest := presence(args[1:], "--recover")
+		dir, s, err := chooseSession(rest, true)
+		if err != nil {
+			return err
+		}
+		return proxy(dir, s, recoverMode)
+	case "relocate":
+		if len(args) != 3 {
+			return errors.New("usage: autodev relocate ID PATH")
+		}
+		dir, s, err := sessionID(args[1])
+		if err != nil {
+			return err
+		}
+		if err := relocate(dir, s, args[2]); err != nil {
+			return err
+		}
+		fmt.Println("Relocated session", s.ID, "to", args[2])
+		return nil
+	case "status":
+		if len(args) == 1 {
+			return listSessions()
+		}
+		dir, s, err := chooseSession(args[1:], false)
+		if err != nil {
+			return err
+		}
+		return inspect(dir, s)
+	case "stop":
+		intent, rest := "pause", args[1:]
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "--cancel":
+				intent, rest = "cancel", rest[1:]
+			case "--abandon":
+				intent, rest = "abandon", rest[1:]
+			}
+		}
+		dir, s, err := chooseSession(rest, false)
+		if err != nil {
+			return err
+		}
+		return stopSession(dir, s, intent)
+	case "config":
+		return configCommand(args[1:])
+	case "clean":
+		apply, rest := presence(args[1:], "--apply")
+		dir, s, err := chooseSession(rest, false)
+		if err != nil {
+			return err
+		}
+		return clean(dir, s, apply)
+	case "agent", "git", "preview", "session", "desktop":
+		dir, s, err := internalContext()
+		if err != nil {
+			return err
+		}
+		switch args[0] {
+		case "agent":
+			return agents(dir, s, args[1:])
+		case "git":
+			return integrateCommand(dir, s, args[1:])
+		case "preview":
+			return previews(dir, s, args[1:])
+		case "desktop":
+			return desktop(dir, s, args[1:])
+		case "session":
+			return sessionCommand(dir, s, args[1:])
+		}
+	default:
+		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+			return errors.New("see autodev --help")
+		}
+		return startSession(args[0])
+	}
+	return nil
+}
+
+func presence(args []string, key string) (bool, []string) {
+	if len(args) > 0 && args[0] == key {
+		return true, args[1:]
+	}
+	return false, args
+}
+
+func configCommand(args []string) error {
+	if len(args) > 0 {
+		if len(args) != 1 || args[0] != "--edit" {
+			return errors.New("usage: autodev config [--edit]")
+		}
+		editor := os.Getenv("EDITOR")
+		if editor == "" {
+			editor = "vi"
+		}
+		path := configPath()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+		cmd := exec.Command(editor, path)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return cmd.Run()
+	}
+	project, _ := projectAt(".")
+	c, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("max_workers = %d\nmax_reviewers = %d\nmax_subagents_per_worker = %d\nmax_review_retries = %d\nallow_visual_review = %t\ndesktop_control = %q\n", c.Workers, c.Reviewers, c.Subagents, c.Retries, c.Visual, c.Desktop)
+	return nil
+}
+
+func startSession(path string) error {
+	project, err := projectAt(path)
+	if err != nil {
+		return err
+	}
+	if _, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE")); err != nil {
+		return err
+	}
+	s := Session{Version: 1, ID: newID(), Project: project, Created: time.Now()}
+	dir := filepath.Join(storage(), s.ID)
+	for _, sub := range []string{"trees", "runs", "tasks", "notes"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
+			return err
+		}
+	}
+	if err := saveSession(dir, s); err != nil {
+		return err
+	}
+	if err := atomicFile(filepath.Join(dir, "review-schema.json"), []byte(reviewSchema)); err != nil {
+		return err
+	}
+	if err := addTree(s, integration(dir), "integration", project.Base); err != nil {
+		return err
+	}
+	if changed, err := dirty(project.Path); err == nil && changed {
+		fmt.Fprintln(os.Stderr, "Original worktree has uncommitted changes. The integration worktree starts at", project.Base)
+	}
+	fmt.Fprintln(os.Stderr, "AutoDev session", s.ID, "in", integration(dir))
+	return proxy(dir, s, false)
+}
+
+func sessionID(id string) (string, Session, error) {
+	if !identifier.MatchString(id) {
+		return "", Session{}, errors.New("invalid session ID")
+	}
+	dir := filepath.Join(storage(), id)
+	s, err := loadSession(dir)
+	return dir, s, err
+}
+
+func internalContext() (string, Session, error) {
+	role := os.Getenv("AUTODEV_ROLE")
+	if role != "" && role != "proxy" {
+		return "", Session{}, errors.New("only Proxy may coordinate AutoDev executions")
+	}
+	if id := os.Getenv("AUTODEV_SESSION"); id != "" {
+		return sessionID(id)
+	}
+	return chooseSession(nil, false)
+}
+
+func matching() ([]Session, error) {
+	project, err := projectAt(".")
+	if err != nil {
+		return nil, err
+	}
+	var sessions []Session
+	for _, id := range subdirs(storage()) {
+		_, s, err := sessionID(id)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		} else if s.Project.Common == project.Common {
+			sessions = append(sessions, s)
+		}
+	}
+	return sessions, nil
+}
+
+func listSessions() error {
+	sessions, err := matching()
+	if err != nil {
+		return err
+	}
+	for _, s := range sessions {
+		dir := filepath.Join(storage(), s.ID)
+		fmt.Printf("%s  %-10s  %s\n", s.ID, proxyStatus(dir), integration(dir))
+	}
+	return nil
+}
+
+func chooseSession(args []string, interactive bool) (string, Session, error) {
+	if len(args) > 1 {
+		return "", Session{}, errors.New("specify one session ID")
+	}
+	if len(args) == 1 {
+		return sessionID(args[0])
+	}
+	if id := os.Getenv("AUTODEV_SESSION"); id != "" {
+		return sessionID(id)
+	}
+	sessions, err := matching()
+	if err != nil {
+		return "", Session{}, err
+	}
+	if len(sessions) == 0 {
+		return "", Session{}, errors.New("no AutoDev session for this project")
+	}
+	if len(sessions) == 1 {
+		return sessionID(sessions[0].ID)
+	}
+	if interactive {
+		for i, s := range sessions {
+			fmt.Fprintf(os.Stderr, "%d. %s  %s  %s\n", i+1, s.ID, proxyStatus(filepath.Join(storage(), s.ID)), s.Created.Local().Format(time.DateTime))
+		}
+		fmt.Fprint(os.Stderr, "Resume which session? ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		i, _ := strconv.Atoi(strings.TrimSpace(line))
+		if i >= 1 && i <= len(sessions) {
+			return sessionID(sessions[i-1].ID)
+		}
+	}
+	return "", Session{}, errors.New("multiple sessions; use autodev status and specify an ID")
+}
+
+type proxyProcess struct {
+	Token string
+	Owner process
+	Child process
+}
+
+func proxyStatus(dir string) string {
+	f, err := lock(filepath.Join(dir, "proxy.lock"), false)
+	if err == nil {
+		f.Close()
+		return "inactive"
+	}
+	if errors.Is(err, errBusy) {
+		return "active"
+	}
+	return "unknown"
+}
+
+func proxy(dir string, s Session, recoverMode bool) error {
+	lease, err := lock(filepath.Join(dir, "proxy.lock"), false)
+	if err != nil {
+		return fmt.Errorf("cannot launch Proxy: %w", err)
+	}
+	defer lease.Close()
+	tree := integration(dir)
+	if err := verifyTree(s.Project, tree); err != nil {
+		return err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	owner, err := identity(os.Getpid())
+	if err != nil {
+		return err
+	}
+	control := proxyProcess{Token: newID(), Owner: owner}
+	controlPath := filepath.Join(dir, "proxy.json")
+	if err := writeJSON(controlPath, control); err != nil {
+		return err
+	}
+	defer revokeDesktop(dir, control.Token)
+	instructions := commonPrompt + "\n" + proxyPrompt
+	if recoverMode {
+		instructions += recoveryContext(dir, s)
+	}
+	if s.Proxy == "" || recoverMode {
+		var createOverrides []string
+		if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
+			createOverrides = []string{"-c", `approvals_reviewer="auto_review"`}
+		}
+		id, err := openProxyThread(tree, s.ID, createOverrides, instructions)
+		if err != nil {
+			return err
+		}
+		if err := withState(dir, func() error {
+			current, err := loadSession(dir)
+			if err != nil {
+				return err
+			}
+			if current.Proxy != "" {
+				current.Previous = append(current.Previous, current.Proxy)
+			}
+			current.Proxy = id
+			s = current
+			return saveSession(dir, current)
+		}); err != nil {
+			return err
+		}
+	}
+	if err := withState(dir, func() error {
+		current, err := loadSession(dir)
+		if err != nil || current.Intent != "pause" {
+			return err
+		}
+		current.Intent = ""
+		return saveSession(dir, current)
+	}); err != nil {
+		return err
+	}
+	if !threadID.MatchString(s.Proxy) {
+		return errors.New("invalid saved Codex thread ID; use resume --recover")
+	}
+	args := []string{"resume", "-C", tree, "--add-dir", dir,
+		"-c", "developer_instructions=" + strconv.Quote(instructions), s.Proxy}
+	if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
+		args = append([]string{args[0], "--approve-for-me"}, args[1:]...)
+	}
+	cmd := exec.Command("codex", args...)
+	cmd.Dir = tree
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Env = roleEnv("proxy", dir, bin)
+	cmd.ExtraFiles = []*os.File{lease}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	control.Child, err = identity(cmd.Process.Pid)
+	if err == nil {
+		err = writeJSON(controlPath, control)
+	}
+	if err != nil {
+		cmd.Process.Signal(unix.SIGINT)
+		cmd.Wait()
+		return err
+	}
+	return cmd.Wait()
+}
+
+func recoveryContext(dir string, s Session) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nThis is a replacement for Proxy thread %s. Use actual records in %s. Do not recreate tasks, rerun completed Git operations, or restart canceled work.", s.Proxy, dir)
+	for _, n := range integrations(dir) {
+		if (n.Kind == "requirement" || n.Kind == "acceptance" || n.Kind == "pause") && b.Len() < 12000 {
+			fmt.Fprintf(&b, "\n%s (%s): %.1000s", n.Kind, n.Commit, n.Text)
+		}
+	}
+	return b.String()
+}
+
+func inspect(dir string, s Session) error {
+	var states []RunStatus
+	for _, id := range subdirs(filepath.Join(dir, "runs")) {
+		r, err := loadRun(dir, id)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			continue
+		}
+		state, err := runStatus(dir, r)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			continue
+		}
+		states = append(states, state)
+	}
+	commit, err := head(integration(dir))
+	issue := ""
+	if err != nil {
+		issue = err.Error()
+	}
+	return emit(map[string]any{"session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir)})
+}
+
+func stopSession(dir string, s Session, intent string) error {
+	if err := withState(dir, func() error {
+		current, err := loadSession(dir)
+		if err != nil {
+			return err
+		}
+		current.Intent = intent
+		return saveSession(dir, current)
+	}); err != nil {
+		return err
+	}
+	var issues []error
+	for _, id := range subdirs(filepath.Join(dir, "runs")) {
+		r, err := loadRun(dir, id)
+		if err == nil && (r.Role == "worker" || r.Role == "reviewer" || r.Role == "desktop") {
+			err = stopRun(dir, r, intent)
+		}
+		if err != nil {
+			issues = append(issues, err)
+		}
+	}
+	var control proxyProcess
+	if readJSON(filepath.Join(dir, "proxy.json"), &control) == nil && control.Child.alive() {
+		issues = append(issues, revokeDesktop(dir, control.Token))
+		err := control.Child.send(unix.SIGINT)
+		if err != nil && !errors.Is(err, os.ErrProcessDone) {
+			issues = append(issues, err)
+		}
+	}
+	return errors.Join(issues...)
+}

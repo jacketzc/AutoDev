@@ -1,0 +1,25 @@
+# AutoDev V0.1.0 — 已确认的默认配置
+# 无配置文件时，程序必须提供等效内置默认值。
+# 以下两个并发上限是当前 OS 用户下所有 AutoDev 会话的总上限，
+# 项目或单次调用只能进一步收紧其使用范围。
+max_workers = 3
+max_reviewers = 2
+
+# 每个 Worker 的原生 Codex 子 Agent 并发上限；0 表示禁用。
+# 对本机 Codex 版本的实际映射必须经过 P0 验证。
+max_subagents_per_worker = 2
+
+# 每逻辑开发任务正常自动缺陷返工轮次上限。
+# 非零上限耗尽后，只有明确新方案才允许额外补救一次。
+# 0 表示关闭自动缺陷返工及额外补救。
+max_review_retries = 2
+
+# 是否允许 Reviewer 按实际 UI 任务进行视觉审查。
+# 不等于授权操作真实桌面，也不影响 Human 自己验收。
+allow_visual_review = true
+
+# temporary: 默认临时授权；操作结束后释放。
+# session: 活动 Proxy 会话期间持续授权，可撤销；Proxy 退出即停止桌面自动化。
+# disabled: 禁止真实桌面自动化（不禁止项目允许的非干扰式验证）。
+# 所有模式均遵循目标项目明确的桌面验证要求。
+desktop_control = "temporary"

@@ -1,0 +1,481 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func integrateCommand(dir string, s Session, args []string) error {
+	if len(args) < 1 || args[0] != "integrate" {
+		return errors.New("see autodev tools")
+	}
+	f := flags("integrate")
+	from := f.String("from", "", "")
+	review := f.String("review", "", "")
+	reason := f.String("reason", "", "")
+	resolved := f.String("resolved", "", "")
+	retry := f.Bool("retry", false, "")
+	if err := f.Parse(args[1:]); err != nil {
+		return err
+	}
+	if err := exactly(f.Args(), 0); err != nil {
+		return err
+	}
+	if *retry && *resolved != "" {
+		return errors.New("choose --resolved or --retry")
+	}
+	if *review == "" && strings.TrimSpace(*reason) == "" {
+		return errors.New("identify the relevant review or give the evidence for an explicit low-risk decision")
+	}
+	r, err := selectedRun(dir, *from, []string{"worker"})
+	if err != nil {
+		return err
+	}
+	worker, err := treeLock(r.Tree)
+	if err != nil {
+		return fmt.Errorf("worker worktree: %w", err)
+	}
+	defer worker.Close()
+	tree := integration(dir)
+	integrationGuard, err := treeLock(tree)
+	if err != nil {
+		return fmt.Errorf("integration worktree: %w", err)
+	}
+	defer integrationGuard.Close()
+	if err := verifyTree(s.Project, tree); err != nil {
+		return err
+	}
+	if err := cleanTree(tree); err != nil {
+		return err
+	}
+	state, err := runStatus(dir, r)
+	if err != nil {
+		return err
+	}
+	target, err := workerResult(dir, s, r, state)
+	if err != nil {
+		return err
+	}
+	if err := reviewDecision(dir, r, target, *review, *reason); err != nil {
+		return err
+	}
+	old, err := head(tree)
+	if err != nil {
+		return err
+	}
+	if !ancestor(tree, r.Base, old) {
+		return errors.New("worker baseline is not part of the current integration history")
+	}
+	var previous Note
+	for _, n := range integrations(dir) {
+		if n.Kind == "integration_started" && n.Run == r.ID && n.Text == target && n.Time.After(previous.Time) {
+			previous = n
+		}
+		if n.Kind == "integrated" && n.Task == r.Task && ancestor(tree, n.Commit, old) {
+			if n.Run == r.ID {
+				return emit(map[string]string{"already_integrated": n.Commit})
+			}
+			return errors.New("this logical task already has an integrated result; start a new increment")
+		}
+	}
+	if err := retain(r.Tree, s.ID, r.ID, target); err != nil {
+		return err
+	}
+	if *resolved != "" {
+		revision, err := commit(tree, *resolved)
+		if err != nil {
+			return err
+		}
+		if previous.Kind == "" || revision != old || revision == previous.Commit || !ancestor(tree, previous.Commit, revision) {
+			return errors.New("resolution must be the checked-out descendant of a recorded integration attempt")
+		}
+	} else if previous.Kind != "" && !ancestor(tree, target, old) {
+		if !*retry || old != previous.Commit {
+			return errors.New("prior integration attempt exists; inspect Git and use --resolved at the verified HEAD, or --retry after returning to the previous HEAD")
+		}
+	}
+	if *resolved == "" && !ancestor(tree, target, old) {
+		merges, err := git(tree, "rev-list", "--merges", r.Base+".."+target)
+		if err != nil {
+			return err
+		}
+		if merges != "" {
+			return errors.New("worker range contains merge commits; select and integrate the reviewed changes explicitly")
+		}
+		if err := note(dir, Note{Kind: "integration_started", Task: r.Task, Run: r.ID, Commit: old, Text: target}); err != nil {
+			return err
+		}
+		if _, err := git(tree, "cherry-pick", "-x", r.Base+".."+target); err != nil {
+			return fmt.Errorf("%w; inspect and resolve the native Git state in %s", err, tree)
+		}
+	}
+	current, err := head(tree)
+	if err != nil {
+		return err
+	}
+	if err := note(dir, Note{Kind: "integrated", Task: r.Task, Run: r.ID, Commit: current, Text: target}); err != nil {
+		return err
+	}
+	return emit(map[string]string{"integrated": current, "source": target})
+}
+
+func reviewDecision(dir string, worker Run, target, reviewID, reason string) error {
+	var blocking []string
+	for _, id := range subdirs(filepath.Join(dir, "runs")) {
+		r, err := loadRun(dir, id)
+		if err != nil {
+			continue
+		}
+		if r.Role != "reviewer" || r.Head != target || r.Base != worker.Base || r.Task != worker.Task {
+			continue
+		}
+		state, err := runStatus(dir, r)
+		if err != nil {
+			return err
+		}
+		if active(state) {
+			return errors.New("review for this revision is still active")
+		}
+		if state.Result == nil || state.Result.Review == nil {
+			blocking = append(blocking, id)
+			continue
+		}
+		switch state.Result.Review.Verdict {
+		case "PASS", "PASS_WITH_NOTES":
+		default:
+			blocking = append(blocking, id)
+		}
+	}
+	notes := integrations(dir)
+	hasDisposition := func(id string) bool {
+		for _, n := range notes {
+			if n.Kind == "disposition" && n.Run == id && n.Commit == target && strings.TrimSpace(n.Text) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, id := range blocking {
+		if !hasDisposition(id) {
+			return fmt.Errorf("review %s is unresolved; repair or record an evidence-based disposition for %s", id, target)
+		}
+	}
+	if reviewID != "" {
+		r, err := selectedRun(dir, reviewID, []string{"reviewer"})
+		if err != nil {
+			return err
+		}
+		if r.Head != target || r.Base != worker.Base || r.Task != worker.Task {
+			return errors.New("review is for a different revision or task")
+		}
+		state, err := runStatus(dir, r)
+		if err != nil {
+			return err
+		}
+		passed := state.Result != nil && state.Result.Review != nil &&
+			(state.Result.Review.Verdict == "PASS" || state.Result.Review.Verdict == "PASS_WITH_NOTES")
+		if !passed && !hasDisposition(reviewID) {
+			return errors.New("review has no usable passing result or disposition")
+		}
+	}
+	if strings.TrimSpace(reason) != "" {
+		return note(dir, Note{Kind: "disposition", Task: worker.Task, Run: worker.ID, Commit: target, Text: reason})
+	}
+	return nil
+}
+
+type cleanItem struct{ Path, Task, Outcome, Reason string }
+
+func clean(dir string, s Session, apply bool) error {
+	notes := integrations(dir)
+	var items []cleanItem
+	for _, task := range subdirs(filepath.Join(dir, "trees")) {
+		tree := workerTree(dir, task)
+		item := cleanItem{Path: tree, Task: task, Outcome: "retained"}
+		item.Reason = cleanWorker(dir, s, tree, task, notes, apply)
+		if item.Reason == "" {
+			item.Outcome = "eligible"
+			if apply {
+				item.Outcome = "removed"
+			}
+		}
+		items = append(items, item)
+	}
+	return emit(items)
+}
+
+func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply bool) string {
+	guard, err := treeLock(tree)
+	if err != nil {
+		return "worktree in use or ownership unknown"
+	}
+	defer guard.Close()
+	if err := verifyTree(s.Project, tree); err != nil {
+		return err.Error()
+	}
+	if err := cleanTree(tree); err != nil {
+		return err.Error()
+	}
+	// Ignored files can still be valuable project data or build evidence.
+	files, err := git(tree, "ls-files", "--others", "--exclude-standard", "--ignored")
+	if err != nil {
+		return err.Error()
+	}
+	if files != "" {
+		return "worktree contains ignored files"
+	}
+	revision, err := head(tree)
+	if err != nil {
+		return err.Error()
+	}
+	branch, err := git(tree, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || branch != "refs/heads/autodev/"+s.ID+"/"+task {
+		return "managed branch is missing or changed"
+	}
+	ok := false
+	for _, n := range notes {
+		if n.Kind == "integrated" && n.Task == task && n.Text == revision &&
+			ancestor(integration(dir), n.Commit, "HEAD") {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return "current result has no confirmed integration"
+	}
+	if apply {
+		if _, err := git(s.Project.Path, "worktree", "remove", tree); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+func previews(dir string, s Session, args []string) error {
+	if len(args) == 0 {
+		return errors.New("see autodev tools")
+	}
+	switch args[0] {
+	case "status":
+		return statuses(dir, args[1:], []string{"preview"}, false)
+	case "stop":
+		return stopSelected(dir, args[1:], []string{"preview"})
+	case "start":
+		f := flags("preview")
+		source := f.Bool("source", false, "")
+		artifact := f.Bool("artifact", false, "")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *source && *artifact {
+			return errors.New("choose source or artifact")
+		}
+		if len(f.Args()) == 0 {
+			return errors.New("provide the normal project command after --")
+		}
+		return launchPreview(dir, s, Run{Args: f.Args(), WorkspaceSource: !*artifact}, false)
+	case "restart":
+		if err := exactly(args[1:], 1); err != nil {
+			return err
+		}
+		r, err := selectedRun(dir, args[1], []string{"preview"})
+		if err != nil {
+			return err
+		}
+		current, err := head(integration(dir))
+		if err != nil {
+			return err
+		}
+		if r.WorkspaceSource && current != r.Head {
+			return errors.New("source revision changed; prepare an explicit new candidate")
+		}
+		if _, err := resolveCommand(integration(dir), r.Args[0]); err != nil {
+			return err
+		}
+		if err := stopRun(dir, r, "restart"); err != nil {
+			return err
+		}
+		if err := awaitStop(dir, r); err != nil {
+			return err
+		}
+		return launchPreview(dir, s, r, true)
+	default:
+		return errors.New("unknown preview operation")
+	}
+}
+
+func launchPreview(dir string, s Session, r Run, restart bool) error {
+	r.ID, r.Role, r.Tree, r.Started = newID(), "preview", integration(dir), time.Now()
+	if err := verifyTree(s.Project, r.Tree); err != nil {
+		return err
+	}
+	guard, err := treeLock(r.Tree)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+	if err := cleanTree(r.Tree); err != nil {
+		return err
+	}
+	current, err := head(r.Tree)
+	if err != nil {
+		return err
+	}
+	if !restart || r.WorkspaceSource {
+		r.Head = current
+	}
+	command, err := resolveCommand(r.Tree, r.Args[0])
+	if err != nil {
+		return err
+	}
+	r.Args[0] = command
+	if err := retain(r.Tree, s.ID, r.ID, r.Head); err != nil {
+		return err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	var guards []*os.File
+	if r.WorkspaceSource {
+		guards = append(guards, guard)
+	}
+	if err := launch(dir, r, roleEnv(r.Role, dir, bin), guards...); err != nil {
+		return err
+	}
+	return emit(map[string]string{"id": r.ID, "commit": r.Head, "logs": runDir(dir, r.ID)})
+}
+
+type desktopGrant struct {
+	Token, Mode, Scope string
+}
+
+func desktop(dir string, s Session, args []string) error {
+	if len(args) < 1 {
+		return errors.New("see autodev tools")
+	}
+	if args[0] == "revoke" {
+		if err := exactly(args[1:], 0); err != nil {
+			return err
+		}
+		if err := revokeDesktop(dir, ""); err != nil {
+			return err
+		}
+		return emit(map[string]bool{"revoked": true})
+	}
+	var proxy proxyProcess
+	if readJSON(filepath.Join(dir, "proxy.json"), &proxy) != nil || !proxy.Owner.alive() || !proxy.Child.alive() || proxyStatus(dir) != "active" {
+		return errors.New("an active Proxy is required for real desktop automation")
+	}
+	c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	if err != nil {
+		return err
+	}
+	if c.Desktop == "disabled" {
+		return errors.New("real desktop automation disabled")
+	}
+	path := filepath.Join(dir, "desktop.json")
+	switch args[0] {
+	case "grant":
+		f := flags("desktop grant")
+		scope := f.String("scope", "", "")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := exactly(f.Args(), 0); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*scope) == "" {
+			return errors.New("record the authorized scope")
+		}
+		if err := withState(dir, func() error {
+			return writeJSON(path, desktopGrant{Token: proxy.Token, Mode: c.Desktop, Scope: *scope})
+		}); err != nil {
+			return err
+		}
+		return emit(map[string]string{"scope": *scope, "mode": c.Desktop})
+	case "run":
+		if len(args) < 3 || args[1] != "--" {
+			return errors.New("provide COMMAND after --")
+		}
+		root, err := runtimeDir()
+		if err != nil {
+			return err
+		}
+		guard, err := lock(filepath.Join(root, "desktop"), false)
+		if err != nil {
+			return fmt.Errorf("desktop: %w", err)
+		}
+		defer guard.Close()
+		var grant desktopGrant
+		r := Run{ID: newID(), Role: "desktop", Tree: integration(dir), Started: time.Now(), Owner: proxy.Owner, ProxyToken: proxy.Token, Args: args[2:]}
+		bin, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		err = withState(dir, func() error {
+			if readJSON(path, &grant) != nil || grant.Token != proxy.Token || grant.Mode != c.Desktop {
+				return errors.New("record the authorized desktop scope first")
+			}
+			if grant.Mode == "temporary" && grant.Scope == "" {
+				return errors.New("temporary desktop authorization was already used")
+			}
+			if grant.Mode == "temporary" {
+				grant.Scope = ""
+				if err := writeJSON(path, grant); err != nil {
+					return err
+				}
+			}
+			return launch(dir, r, roleEnv("desktop", dir, bin), guard)
+		})
+		if err != nil {
+			return err
+		}
+		return emit(map[string]string{"id": r.ID, "logs": runDir(dir, r.ID)})
+	default:
+		return errors.New("unknown desktop operation")
+	}
+}
+
+func revokeDesktop(dir, token string) error {
+	path := filepath.Join(dir, "desktop.json")
+	if err := withState(dir, func() error {
+		var saved desktopGrant
+		if err := readJSON(path, &saved); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if token == "" || saved.Token == token {
+			return writeJSON(path, desktopGrant{})
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	var failures []error
+	for _, id := range subdirs(filepath.Join(dir, "runs")) {
+		r, err := loadRun(dir, id)
+		if err == nil && r.Role == "desktop" && (token == "" || r.ProxyToken == token) {
+			failures = append(failures, stopRun(dir, r, "desktop revoked"))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func awaitStop(dir string, r Run) error {
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := runStatus(dir, r)
+		if err != nil {
+			return err
+		}
+		if !active(state) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("previous instance has not stopped")
+}

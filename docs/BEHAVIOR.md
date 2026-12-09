@@ -1,0 +1,27 @@
+# 使用与实现
+
+## Codex 与 Git
+
+AutoDev 通过短时运行的官方 app-server 标准输入输出接口获取 `thread/start` 返回的准确 ID，并用 `thread/name/set` 使空白会话可持久化。随后关闭 app-server 客户端进程，以原生 `codex resume` 打开指定 ID，并在该次启动注入角色指令。每次恢复重新提供角色指令。目录发现、模型、已有登录及信任仍由 Codex 处理。配置原生 Hook 仍需遵守原生信任流程。
+
+Worker 和 Reviewer 共享 `codex exec` 执行层。Worker 使用目标 Worktree 和 workspace-write。Reviewer 使用只读策略、禁用权限提升及原生子 Agent，审查实际的干净 Git 版本。项目测试若需要写文件，由 Worker 或 Proxy 在适用权限下执行，Reviewer 核查证据并如实说明缺失。允许视觉审查时可显式提供目标窗口图片，Codex 图像输入可能将图片发送给模型服务。结构化报告与 Proxy 的处置说明分开保存。
+
+各个 Worker 有独立 Worktree，创建时绑定实际 Commit。默认从最新集成 HEAD 开始，也可指定适用基线。集成选择记录的精确版本，按基线范围执行 Git cherry-pick。冲突保留原生状态，可在确认解决并重验后使用 `git integrate ... --resolved HEAD` 登记结果。若回到原 HEAD，显式 `--retry` 可重试先前的同一集成。集成记录仅反映本地成果。认可与正式交付权限用不同记录，目标变化与中断恢复由 Proxy 核对实际 Git 状态后决定。
+
+## 进程和恢复
+
+每个非交互实例由同一可执行文件的按需 Runner 托管。Runner 与执行进程继承已经获准的权限和资源租约。进程归属结合 Linux boot ID、进程启动时间、进程会话及 pidfd；有 PID 复用或身份不清楚时会保留状态供检查。待启动或运行实例占用槽位，其余记录不占用。项目级生效上限收紧本项目的占用，用户级上限覆盖不同项目。没有常驻进程。候选项目命令应以前台方式运行。自行脱离 Linux 进程会话的外部程序超出 Runner 的管理范围。
+
+- 退出 Proxy 保留工作树和已启动的普通任务。再次打开同一会话会核对原生 ID。
+- `autodev stop [ID]` 暂停，`autodev stop --cancel [ID]` 取消相关 Worker、Reviewer 和桌面自动化。`--abandon` 记录放弃，已有成果仍保留。运行中的候选应用可用 `preview stop` 单独停止。已取消的开发任务由显式新需求或人工处置后继续。
+- 会话 JSON 使用原子替换和备份。原生会话无法恢复时，`autodev resume --recover [ID]` 以任务、实际 Git 状态和已保存记录开启新原生线程。
+- 移动仓库后，用 `autodev relocate ID PATH` 将已有会话重新关联到含其原 Worktree 注册信息的仓库。
+- `autodev clean` 检查可清理的 Worker Worktree，`--apply` 才执行删除。有运行实例、未集成结果、未提交或 ignored 文件的 Worktree 保留。可达分支和结果引用保留。
+
+## 候选软件、桌面与配置
+
+`preview start --source -- COMMAND` 复用项目正常命令并持有集成树租约。验收源码直跑或热更新版本时，Proxy 应暂停直接修改该树，独立 Worker 可以继续。对构建结果及依赖均稳定的候选产物，可以使用显式 `--artifact` 继续集成。先验证新候选，再切换或关闭旧实例。实际启动、健康检查和启动冲突按项目处理。
+
+真实桌面自动化由活动 Proxy 记录获准范围。默认 `temporary` 授权一次受管运行，`session` 允许该 Proxy 会话内重复使用授权，`disabled` 禁用。受管桌面操作在用户级互斥，撤销、配置失效或退出会停止该自动化。任意 Shell、外部窗口和 Human 输入由原生权限及系统工具管理。项目要求使用特定方式时，遵循项目方式。启动可由 Human 操作的应用窗口使用 `preview`。
+
+配置顺序为内置默认、`$XDG_CONFIG_HOME/autodev/config.toml`、项目根目录可选 `.autodev.toml`、`AUTODEV_CONFIG_FILE` 指定的本次 TOML。项目和本次设置不能提高用户级并发。XDG 默认目录是 `~/.config` 和 `~/.local/share`。会话在 `$XDG_DATA_HOME/autodev/sessions/ID`，其中包含 Worktree、任务、简报、原始日志和版本记录。任意 Shell 的自主操作、处理业务依赖、故障重试、审查争议、最终推送授权均由 Proxy 结合原生权限及 Human 要求决定。

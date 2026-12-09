@@ -1,0 +1,317 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"golang.org/x/sys/unix"
+)
+
+const version = "0.1.0"
+
+type Config struct {
+	Workers   int    `toml:"max_workers"`
+	Reviewers int    `toml:"max_reviewers"`
+	Subagents int    `toml:"max_subagents_per_worker"`
+	Retries   int    `toml:"max_review_retries"`
+	Visual    bool   `toml:"allow_visual_review"`
+	Desktop   string `toml:"desktop_control"`
+}
+
+type Project struct {
+	Path, Common, Branch, Base string
+}
+
+type Session struct {
+	Version  int
+	ID       string
+	Project  Project
+	Proxy    string
+	Previous []string
+	Intent   string
+	Created  time.Time
+}
+
+type Note struct {
+	Time                          time.Time
+	Kind, Task, Run, Commit, Text string
+}
+
+type Round struct {
+	Number int
+	Remedy bool
+	Reason string
+}
+
+type Task struct {
+	ID, Prompt string
+	Rounds     []Round
+}
+
+type Run struct {
+	ID, Role, Task, Tree, Base, Head, Prompt, Resume, From, Model, Effort string
+	Image                                                                 string `json:",omitempty"`
+	WorkspaceSource                                                       bool
+	Round                                                                 int
+	Args                                                                  []string
+	Owner                                                                 process
+	ProxyToken                                                            string
+	Started                                                               time.Time
+}
+
+type Result struct {
+	Exit     int
+	Error    string
+	Thread   string
+	Turn     string
+	Head     string
+	Dirty    bool
+	Review   *Review
+	Issue    string
+	Stopped  bool
+	Finished time.Time
+}
+
+func xdg(key, fallback string) string {
+	if dir := os.Getenv(key); filepath.IsAbs(dir) {
+		return filepath.Join(dir, "autodev")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, fallback, "autodev")
+}
+
+func configPath() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "config.toml") }
+func storage() string    { return filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "sessions") }
+
+func loadConfig(project, explicit string) (Config, Config, error) {
+	effective := Config{Workers: 3, Reviewers: 2, Subagents: 2, Retries: 2, Visual: true, Desktop: "temporary"}
+	paths := []string{configPath()}
+	if project != "" {
+		paths = append(paths, filepath.Join(project, ".autodev.toml"))
+	}
+	paths = append(paths, explicit)
+	global := effective
+	for i, path := range paths {
+		if path == "" {
+			continue
+		}
+		err := decodeConfig(path, &effective)
+		if errors.Is(err, os.ErrNotExist) && (i == 0 || path != explicit) {
+			continue
+		}
+		if err != nil {
+			return Config{}, Config{}, fmt.Errorf("%s: %w", path, err)
+		}
+		if i == 0 {
+			global = effective
+		}
+	}
+	effective.Workers = min(effective.Workers, global.Workers)
+	effective.Reviewers = min(effective.Reviewers, global.Reviewers)
+	return effective, global, nil
+}
+
+func decodeConfig(path string, c *Config) error {
+	meta, err := toml.DecodeFile(path, c)
+	if err != nil {
+		return err
+	}
+	if keys := meta.Undecoded(); len(keys) > 0 {
+		return fmt.Errorf("unknown setting %s", keys[0])
+	}
+	if c.Workers < 0 || c.Reviewers < 0 || c.Subagents < 0 || c.Retries < 0 {
+		return errors.New("counts must be non-negative")
+	}
+	switch c.Desktop {
+	case "temporary", "session", "disabled":
+		return nil
+	default:
+		return errors.New("desktop_control must be temporary, session or disabled")
+	}
+}
+
+var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`)
+var threadID = regexp.MustCompile(`^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$`)
+
+func newID() string {
+	var id [12]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(id[:])
+}
+func hashKey(value string) string {
+	hash := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(hash[:16])
+}
+
+func readJSON(path string, into any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, into)
+}
+
+func atomicFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".write-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicFile(path, append(data, '\n'))
+}
+
+func loadSession(dir string) (Session, error) {
+	var s Session
+	for _, name := range []string{"state.json", "state.json.bak"} {
+		s = Session{}
+		if readJSON(filepath.Join(dir, name), &s) == nil && s.Version == 1 && s.ID == filepath.Base(dir) && s.Project.Common != "" {
+			if name == "state.json.bak" {
+				fmt.Fprintln(os.Stderr, "Using backup state for session", s.ID)
+			}
+			return s, nil
+		}
+	}
+	return Session{}, fmt.Errorf("session %s: state and backup unavailable", filepath.Base(dir))
+}
+
+func saveSession(dir string, s Session) error {
+	path := filepath.Join(dir, "state.json")
+	if err := writeJSON(path, s); err != nil {
+		return err
+	}
+	return writeJSON(path+".bak", s)
+}
+
+var errBusy = errors.New("resource_busy")
+
+func lock(path string, wait bool) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	mode := unix.LOCK_EX
+	if !wait {
+		mode |= unix.LOCK_NB
+	}
+	for {
+		err = unix.Flock(fd, mode)
+		if err != unix.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		f.Close()
+		if err == unix.EWOULDBLOCK {
+			return nil, errBusy
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+func withState(dir string, update func() error) error {
+	f, err := lock(filepath.Join(dir, "state.lock"), true)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return update()
+}
+
+func subdirs(dir string) []string {
+	entries, _ := os.ReadDir(dir)
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() && identifier.MatchString(entry.Name()) {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
+
+func writeOutput(w io.Writer, value any) error { return json.NewEncoder(w).Encode(value) }
+
+func canonical(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		var err error
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.EvalSymlinks(path)
+}
+func integration(dir string) string      { return filepath.Join(dir, "integration") }
+func workerTree(dir, task string) string { return filepath.Join(dir, "trees", task) }
+func runDir(dir, id string) string       { return filepath.Join(dir, "runs", id) }
+
+func loadRun(dir, id string) (Run, error) {
+	var r Run
+	if !identifier.MatchString(id) {
+		return r, errors.New("invalid execution ID")
+	}
+	err := readJSON(filepath.Join(runDir(dir, id), "run.json"), &r)
+	if err == nil && r.ID != id {
+		err = errors.New("execution record ID mismatch")
+	}
+	return r, err
+}
+
+func note(dir string, n Note) error {
+	n.Time = time.Now()
+	return writeJSON(filepath.Join(dir, "notes", newID()+".json"), n)
+}
+
+func roleEnv(role, dir, bin string) []string {
+	var env []string
+	for _, item := range os.Environ() {
+		key, _, _ := strings.Cut(item, "=")
+		switch key {
+		case "AUTODEV_ROLE", "AUTODEV_SESSION", "AUTODEV_BIN":
+		default:
+			env = append(env, item)
+		}
+	}
+	return append(env, "AUTODEV_ROLE="+role, "AUTODEV_SESSION="+filepath.Base(dir), "AUTODEV_BIN="+bin)
+}

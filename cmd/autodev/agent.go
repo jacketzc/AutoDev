@@ -1,0 +1,647 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func flags(name string) *flag.FlagSet {
+	f := flag.NewFlagSet(name, flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	return f
+}
+
+func exactly(args []string, n int) error {
+	if len(args) != n {
+		return errors.New("unexpected arguments; see autodev tools")
+	}
+	return nil
+}
+
+type agentOptions struct {
+	task, prompt, file, base, head, from, model, effort, remedy, image string
+	fix                                                                bool
+}
+
+func agentFlags(args []string) (agentOptions, error) {
+	var a agentOptions
+	f := flags("agent")
+	f.StringVar(&a.task, "task", "", "")
+	f.StringVar(&a.prompt, "prompt", "", "")
+	f.StringVar(&a.file, "file", "", "")
+	f.StringVar(&a.image, "image", "", "")
+	f.StringVar(&a.base, "base", "", "")
+	f.StringVar(&a.head, "head", "", "")
+	f.StringVar(&a.from, "for", "", "")
+	f.StringVar(&a.model, "model", "", "")
+	f.StringVar(&a.effort, "effort", "", "")
+	f.BoolVar(&a.fix, "fix", false, "")
+	f.StringVar(&a.remedy, "remedy", "", "")
+	if err := f.Parse(args); err != nil {
+		return a, err
+	}
+	if err := exactly(f.Args(), 0); err != nil {
+		return a, err
+	}
+	if a.file != "" {
+		if a.prompt != "" {
+			return a, errors.New("choose --prompt or --file")
+		}
+		var err error
+		a.prompt, err = copyPrompt(a.file)
+		if err != nil {
+			return a, err
+		}
+	}
+	if strings.TrimSpace(a.prompt) == "" {
+		return a, errors.New("provide --prompt or --file")
+	}
+	if a.fix && a.remedy != "" {
+		return a, errors.New("choose --fix or --remedy")
+	}
+	if a.remedy != "" && strings.TrimSpace(a.remedy) == "" {
+		return a, errors.New("remedy requires a new solution")
+	}
+	return a, nil
+}
+
+func agents(dir string, s Session, args []string) error {
+	if len(args) < 1 {
+		return errors.New("see autodev tools")
+	}
+	switch args[0] {
+	case "start", "resume":
+		if len(args) < 2 {
+			return errors.New("provide a role or execution ID")
+		}
+		o, err := agentFlags(args[2:])
+		if err != nil {
+			return err
+		}
+		return startAgent(dir, s, args[0], args[1], o)
+	case "status", "result":
+		return statuses(dir, args[1:], []string{"worker", "reviewer"}, args[0] == "result")
+	case "capture":
+		return captureWorker(dir, s, args[1:])
+	case "stop":
+		return stopSelected(dir, args[1:], []string{"worker", "reviewer"})
+	case "wait":
+		return waitAgents(dir, args[1:])
+	default:
+		return errors.New("unknown agent operation")
+	}
+}
+
+func hasRole(r Run, roles []string) bool {
+	for _, role := range roles {
+		if role == r.Role {
+			return true
+		}
+	}
+	return false
+}
+func selectedRun(dir, id string, roles []string) (Run, error) {
+	r, err := loadRun(dir, id)
+	if err == nil && !hasRole(r, roles) {
+		err = errors.New("execution has the wrong role")
+	}
+	return r, err
+}
+func statuses(dir string, ids, roles []string, resultOnly bool) error {
+	if len(ids) > 1 || (resultOnly && len(ids) != 1) {
+		return errors.New("provide an execution ID")
+	}
+	if len(ids) == 1 {
+		r, err := selectedRun(dir, ids[0], roles)
+		if err != nil {
+			return err
+		}
+		state, err := runStatus(dir, r)
+		if err != nil {
+			return err
+		}
+		return emit(map[string]any{"execution": state, "logs": runDir(dir, r.ID)})
+	}
+	states := make([]RunStatus, 0)
+	for _, id := range subdirs(filepath.Join(dir, "runs")) {
+		r, err := loadRun(dir, id)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			continue
+		}
+		if hasRole(r, roles) {
+			state, err := runStatus(dir, r)
+			if err != nil {
+				return err
+			}
+			states = append(states, state)
+		}
+	}
+	return emit(states)
+}
+
+func stopSelected(dir string, args, roles []string) error {
+	if err := exactly(args, 1); err != nil {
+		return err
+	}
+	r, err := selectedRun(dir, args[0], roles)
+	if err != nil {
+		return err
+	}
+	if err := stopRun(dir, r, "explicit stop"); err != nil {
+		return err
+	}
+	return emit(map[string]string{"stop_requested": r.ID})
+}
+
+func waitAgents(dir string, args []string) error {
+	f := flags("wait")
+	waitAny := f.Bool("any", false, "")
+	timeout := f.Duration("timeout", 15*time.Minute, "")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if len(f.Args()) == 0 || *timeout < 0 {
+		return errors.New("provide execution IDs and a nonnegative timeout")
+	}
+	var runs []Run
+	for _, id := range f.Args() {
+		r, err := selectedRun(dir, id, []string{"worker", "reviewer"})
+		if err != nil {
+			return err
+		}
+		runs = append(runs, r)
+	}
+	deadline := time.Now().Add(*timeout)
+	for {
+		var states []RunStatus
+		for _, r := range runs {
+			state, err := runStatus(dir, r)
+			if err != nil {
+				return err
+			}
+			if active(state) {
+				continue
+			}
+			if *waitAny {
+				return emit(state)
+			}
+			states = append(states, state)
+		}
+		if len(states) == len(runs) {
+			return emit(states)
+		}
+		if time.Now().After(deadline) {
+			return emit(map[string]any{"timed_out": true, "finished": states})
+		}
+		time.Sleep(min(500*time.Millisecond, time.Until(deadline)))
+	}
+}
+
+func startAgent(dir string, s Session, operation, key string, o agentOptions) error {
+	c, global, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	if err != nil {
+		return err
+	}
+	r := Run{ID: newID(), Role: key, Task: o.task, Started: time.Now(), Model: o.model, Effort: o.effort}
+	var prior RunStatus
+	if operation == "resume" {
+		old, err := selectedRun(dir, key, []string{"worker", "reviewer"})
+		if err != nil {
+			return err
+		}
+		prior, err = runStatus(dir, old)
+		if err != nil {
+			return err
+		}
+		if active(prior) {
+			return errors.New("execution is still active")
+		}
+		r.Role, r.Task, r.Tree, r.Base, r.Head, r.From, r.Round = old.Role, old.Task, old.Tree, old.Base, old.Head, old.From, old.Round
+		if prior.Result != nil {
+			r.Resume = prior.Result.Thread
+		}
+		if r.Resume == "" {
+			r.Resume, _ = executionEvents(filepath.Join(runDir(dir, key), "stdout"))
+		}
+		if r.Resume == "" {
+			return errors.New("no exact Codex thread ID; start a replacement on the same logical task")
+		}
+		if o.model == "" {
+			r.Model = old.Model
+		}
+		if o.effort == "" {
+			r.Effort = old.Effort
+		}
+		if o.task != "" && o.task != r.Task {
+			return errors.New("a resumed thread keeps its logical task")
+		}
+	}
+	switch r.Role {
+	case "worker":
+		if !identifier.MatchString(r.Task) || r.Task == "integration" {
+			return errors.New("provide a logical --task ID")
+		}
+		if o.from != "" || o.head != "" {
+			return errors.New("use --base for a worker")
+		}
+		r.Tree = workerTree(dir, r.Task)
+	case "reviewer":
+		if o.fix || o.remedy != "" {
+			return errors.New("review execution does not count as a defect repair")
+		}
+		if o.from != "" {
+			worker, err := selectedRun(dir, o.from, []string{"worker"})
+			if err != nil {
+				return err
+			}
+			state, err := runStatus(dir, worker)
+			if err != nil {
+				return err
+			}
+			if active(state) {
+				return errors.New("worker is still active")
+			}
+			if o.head != "" || o.base != "" {
+				return errors.New("worker review uses the exact recorded result and base")
+			}
+			if operation == "resume" && r.Task != worker.Task {
+				return errors.New("keep the same task when resuming a review")
+			}
+			r.Tree, r.Base, r.Task, r.From = worker.Tree, worker.Base, worker.Task, worker.ID
+			r.Head, err = workerResult(dir, s, worker, state)
+			if err != nil {
+				return err
+			}
+		} else if operation == "start" {
+			if o.head == "" || o.base == "" {
+				return errors.New("supply --for or explicit --base and --head")
+			}
+			r.Tree = integration(dir)
+		}
+	default:
+		return errors.New("role must be worker or reviewer")
+	}
+	tree, err := treeLock(r.Tree)
+	if err != nil {
+		return fmt.Errorf("worktree: %w", err)
+	}
+	defer tree.Close()
+	limit, maximum := c.Workers, global.Workers
+	if r.Role == "reviewer" {
+		limit, maximum = c.Reviewers, global.Reviewers
+	}
+	slot, err := acquireSlot(r.Role, s.Project.Common, limit, maximum)
+	if err != nil {
+		return err
+	}
+	defer slot.Close()
+	if o.image != "" {
+		if r.Role != "reviewer" || !c.Visual {
+			return errors.New("visual evidence requires an enabled Reviewer")
+		}
+		r.Image, err = canonical(o.image)
+		if err != nil {
+			return err
+		}
+		file, err := os.Stat(r.Image)
+		if err != nil {
+			return err
+		}
+		if !file.Mode().IsRegular() {
+			return errors.New("visual evidence must be a regular file")
+		}
+	}
+	if r.Role == "worker" {
+		if err := prepareWorker(dir, s, &r, o); err != nil {
+			return err
+		}
+	} else {
+		if err := verifyTree(s.Project, r.Tree); err != nil {
+			return err
+		}
+		if r.From == "" && operation == "start" {
+			r.Base, err = commit(r.Tree, o.base)
+			if err != nil {
+				return err
+			}
+			r.Head, err = commit(r.Tree, o.head)
+			if err != nil {
+				return err
+			}
+		}
+		current, err := head(r.Tree)
+		if err != nil {
+			return err
+		}
+		if current != r.Head || !ancestor(r.Tree, r.Base, r.Head) {
+			return errors.New("review target is not the checked-out version or base is not an ancestor")
+		}
+		if err := cleanTree(r.Tree); err != nil {
+			return err
+		}
+	}
+
+	r.Prompt = o.prompt
+	if r.Role == "reviewer" && r.Task != "" {
+		var task Task
+		if readJSON(taskPath(dir, r.Task), &task) == nil {
+			r.Prompt = "Original task:\n" + task.Prompt + "\n\nReview request:\n" + o.prompt
+		}
+	}
+	r.Prompt = agentInput(r, c)
+	r.Args = agentCommand(dir, r, c)
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	err = withState(dir, func() error {
+		current, err := loadSession(dir)
+		if err != nil {
+			return err
+		}
+		if current.Intent != "" {
+			return fmt.Errorf("session intent is %s; resume or record a new requirement explicitly", current.Intent)
+		}
+		var task Task
+		var before Task
+		if r.Role == "worker" {
+			path := taskPath(dir, r.Task)
+			if err := readJSON(path, &task); errors.Is(err, os.ErrNotExist) {
+				task = Task{ID: r.Task, Prompt: o.prompt}
+			} else if err != nil {
+				return err
+			}
+			before = task
+			if o.fix || o.remedy != "" {
+				if err := nextRound(&task, c.Retries, o.remedy); err != nil {
+					return err
+				}
+				r.Round = len(task.Rounds)
+			} else if r.Round == 0 {
+				r.Round = len(task.Rounds)
+			}
+			if err := writeJSON(path, task); err != nil {
+				return err
+			}
+		}
+		err = launch(dir, r, roleEnv(r.Role, dir, bin), tree, slot)
+		if err != nil && (o.fix || o.remedy != "") {
+			return errors.Join(err, writeJSON(taskPath(dir, r.Task), before))
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return emit(map[string]string{"id": r.ID, "role": r.Role, "task": r.Task, "worktree": r.Tree, "base": r.Base, "head": r.Head})
+}
+
+func taskPath(dir, id string) string { return filepath.Join(dir, "tasks", id+".json") }
+
+func prepareWorker(dir string, s Session, r *Run, o agentOptions) error {
+	if _, err := os.Lstat(r.Tree); errors.Is(err, os.ErrNotExist) {
+		if r.Resume != "" {
+			return errors.New("the original worktree is unavailable; use a new task based on the applicable result")
+		}
+		revision := o.base
+		if revision == "" {
+			revision = "HEAD"
+		}
+		base, err := commit(integration(dir), revision)
+		if err != nil {
+			return err
+		}
+		if err := addTree(s, r.Tree, r.Task, base); err != nil {
+			return err
+		}
+		r.Base = base
+		return writeJSON(filepath.Join(dir, "tasks", r.Task+".base.json"), base)
+	} else if err != nil {
+		return err
+	}
+	if err := verifyTree(s.Project, r.Tree); err != nil {
+		return err
+	}
+	if o.base != "" {
+		return errors.New("existing worker worktree retains its base")
+	}
+	var base string
+	if err := readJSON(filepath.Join(dir, "tasks", r.Task+".base.json"), &base); err != nil {
+		return err
+	}
+	r.Base = base
+	current, err := head(r.Tree)
+	if err != nil {
+		return err
+	}
+	if !ancestor(r.Tree, base, current) {
+		return errors.New("worker branch changed outside its baseline")
+	}
+	for _, n := range integrations(dir) {
+		if n.Kind == "integrated" && n.Task == r.Task && ancestor(integration(dir), n.Commit, "HEAD") {
+			return errors.New("worker was integrated; start a new increment from the current integration version")
+		}
+	}
+	return nil
+}
+
+func captureWorker(dir string, s Session, args []string) error {
+	if err := exactly(args, 1); err != nil {
+		return err
+	}
+	r, err := selectedRun(dir, args[0], []string{"worker"})
+	if err != nil {
+		return err
+	}
+	guard, err := treeLock(r.Tree)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+	status, err := runStatus(dir, r)
+	if err != nil {
+		return err
+	}
+	if active(status) {
+		return errors.New("worker still active")
+	}
+	if err := verifyTree(s.Project, r.Tree); err != nil {
+		return err
+	}
+	if err := cleanTree(r.Tree); err != nil {
+		return err
+	}
+	target, err := head(r.Tree)
+	if err != nil {
+		return err
+	}
+	if target == r.Base || !ancestor(r.Tree, r.Base, target) {
+		return errors.New("no descendant commit on the worker baseline")
+	}
+	if err := retain(r.Tree, s.ID, r.ID, target); err != nil {
+		return err
+	}
+	path := filepath.Join(runDir(dir, r.ID), "captured.json")
+	var existing string
+	if err := readJSON(path, &existing); err == nil && existing != target {
+		return errors.New("captured version already exists; use a new execution for changed code")
+	}
+	if err := writeJSON(path, target); err != nil {
+		return err
+	}
+	return emit(map[string]string{"captured": target})
+}
+
+func workerResult(dir string, s Session, r Run, state RunStatus) (string, error) {
+	if active(state) {
+		return "", errors.New("worker is active")
+	}
+	if err := verifyTree(s.Project, r.Tree); err != nil {
+		return "", err
+	}
+	current, err := head(r.Tree)
+	if err != nil {
+		return "", err
+	}
+	var captured string
+	err = readJSON(filepath.Join(runDir(dir, r.ID), "captured.json"), &captured)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if captured == "" && state.Result != nil {
+		captured = state.Result.Head
+	}
+	if captured == "" || captured != current {
+		return "", errors.New("usable worker HEAD differs from the recorded result; inspect and use agent capture if appropriate")
+	}
+	if current == r.Base || !ancestor(r.Tree, r.Base, current) {
+		return "", errors.New("no descendant commit produced on the worker baseline")
+	}
+	if err := cleanTree(r.Tree); err != nil {
+		return "", err
+	}
+	return current, nil
+}
+
+func nextRound(t *Task, max int, remedy string) error {
+	if max == 0 {
+		return errors.New("automatic defect repair is disabled")
+	}
+	for _, round := range t.Rounds {
+		if round.Remedy {
+			return errors.New("the extra remedy has already been used")
+		}
+	}
+	if remedy != "" && len(t.Rounds) < max {
+		return errors.New("normal defect rounds are still available")
+	}
+	if remedy == "" && len(t.Rounds) >= max {
+		return errors.New("normal defect rounds exhausted")
+	}
+	if remedy != "" && strings.TrimSpace(remedy) == "" {
+		return errors.New("describe the new remedy")
+	}
+	t.Rounds = append(t.Rounds, Round{Number: len(t.Rounds) + 1, Remedy: remedy != "", Reason: remedy})
+	return nil
+}
+
+func sessionCommand(dir string, s Session, args []string) error {
+	if len(args) == 0 {
+		return errors.New("see autodev tools")
+	}
+	f := flags("session")
+	task := f.String("task", "", "")
+	switch args[0] {
+	case "record":
+		kind := f.String("kind", "", "")
+		run := f.String("run", "", "")
+		revision := f.String("commit", "", "")
+		msg := f.String("text", "", "")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := exactly(f.Args(), 0); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*msg) == "" {
+			return errors.New("record text is required")
+		}
+		switch *kind {
+		case "requirement", "disposition", "acceptance", "delivery", "pause", "complete":
+		default:
+			return errors.New("invalid record kind")
+		}
+		if *run != "" {
+			if _, err := loadRun(dir, *run); err != nil {
+				return err
+			}
+		}
+		if *revision != "" {
+			resolved, err := commit(integration(dir), *revision)
+			if err != nil {
+				return err
+			}
+			*revision = resolved
+		} else if *kind == "acceptance" || *kind == "delivery" {
+			return errors.New("specify the exact relevant --commit")
+		}
+		if err := withState(dir, func() error {
+			if err := note(dir, Note{Kind: *kind, Task: *task, Run: *run, Commit: *revision, Text: *msg}); err != nil {
+				return err
+			}
+			if *kind == "requirement" || *kind == "complete" {
+				current, err := loadSession(dir)
+				if err != nil {
+					return err
+				}
+				current.Intent = ""
+				if *kind == "complete" {
+					current.Intent = "complete"
+				}
+				return saveSession(dir, current)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		return emit(map[string]bool{"recorded": true})
+	case "round":
+		remedy := f.String("remedy", "", "")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := exactly(f.Args(), 0); err != nil {
+			return err
+		}
+		if !identifier.MatchString(*task) {
+			return errors.New("invalid task ID")
+		}
+		c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+		if err != nil {
+			return err
+		}
+		return withState(dir, func() error {
+			var t Task
+			path := taskPath(dir, *task)
+			if err := readJSON(path, &t); err != nil {
+				return err
+			}
+			if err := nextRound(&t, c.Retries, *remedy); err != nil {
+				return err
+			}
+			if err := writeJSON(path, t); err != nil {
+				return err
+			}
+			return emit(t.Rounds[len(t.Rounds)-1])
+		})
+	default:
+		return errors.New("unknown session operation")
+	}
+}

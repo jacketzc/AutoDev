@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Run with python3 tests/smoke.py ./dist/autodev."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
+    root = Path(temp)
+    repo = root / "repo"
+    repo.mkdir()
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    shutil.copy2(Path(__file__).with_name("fake-codex.py"), bin_dir / "codex")
+    trace = root / "proxy-trace"
+    env = dict(os.environ, PATH=str(bin_dir)+":"+os.environ["PATH"],
+               XDG_DATA_HOME=str(root/"data"), XDG_CONFIG_HOME=str(root/"config"),
+               AUTODEV_TEST_TRACE=str(trace), GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+               GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+    for key in ["AUTODEV_SESSION","AUTODEV_ROLE","AUTODEV_CONFIG_FILE"]:
+        env.pop(key,None)
+    sessions = root/"data/autodev/sessions"
+    def invoke(*args,cwd=repo,session=None,ok=True,program=str(binary)):
+        local = env.copy()
+        if session:
+            local["AUTODEV_SESSION"] = session
+        process = subprocess.run([program,*args],cwd=cwd,env=local,text=True,capture_output=True,timeout=25)
+        assert (process.returncode==0)==ok,(args,process.returncode,process.stdout,process.stderr)
+        return process.stdout.strip()
+    def git(*args,cwd=repo):
+        return invoke(*args,cwd=cwd,program="git")
+    def cli(*args,**kwargs):
+        return json.loads(invoke(*args,**kwargs))
+    def new(cwd=repo):
+        before=set(sessions.glob("*"))
+        invoke(cwd=cwd)
+        return (set(sessions.glob("*"))-before).pop().name
+    def start(session,task,prompt="WORKS",*args):
+        return cli("agent","start","worker","--task",task,"--prompt",prompt,*args,session=session)["id"]
+    def wait(session,run):
+        return cli("agent","wait","--timeout","9s",run,session=session)[0]
+    def preview_wait(session,run):
+        for _ in range(75):
+            status=cli("preview","status",run,session=session)["execution"]
+            if status["Status"]=="finished":
+                return status
+            time.sleep(.1)
+        raise AssertionError(status)
+    git("init","-b","main")
+    (repo/"README").write_text("base\n")
+    git("add",".")
+    git("commit","-m","baseline")
+    (repo/"nested").mkdir()
+    (repo/"README").write_text("user draft\n")
+    (repo/"untracked").write_text("user asset\n")
+    first=new(repo/"nested")
+    second=new()
+    assert first!=second
+    assert set(trace.read_text().splitlines())=={json.loads((sessions/id/"state.json").read_text())["Proxy"] for id in (first,second)}
+    tree=sessions/first/"integration"
+    assert (tree/"README").read_text()=="base\n"
+    assert (repo/"README").read_text()=="user draft\n" and not (tree/"untracked").exists()
+    invoke("resume",first)
+    assert trace.read_text().splitlines()[-1]==json.loads((sessions/first/"state.json").read_text())["Proxy"]
+
+    # Race workers from different sessions, then lower the shared limit with
+    # higher-numbered/other-project leases still running.
+    holds=[]
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            calls=[pool.submit(subprocess.run,[str(binary),"agent","start","worker","--task",f"hold{i}","--prompt","HOLD"],cwd=repo,
+                               env=dict(env,AUTODEV_SESSION=first if i%2 else second),capture_output=True,text=True,timeout=15) for i in range(5)]
+        for i,call in enumerate(calls):
+            process=call.result()
+            if process.returncode==0:
+                holds.append((first if i%2 else second,json.loads(process.stdout)["id"]))
+            else:
+                assert "worker_slots_busy" in process.stdout,process
+        assert len(holds)==3,holds
+        config=root/"config/autodev/config.toml"
+        config.parent.mkdir(parents=True)
+        held_review=cli("agent","start","reviewer","--head","HEAD","--base","HEAD","--prompt","HOLD",session=second)["id"]
+        (config).write_text("max_workers = 1\n")
+        invoke("agent","start","worker","--task","lowered","--prompt","HOLD",session=first,ok=False)
+        assert cli("agent","status",held_review,session=second)["execution"]["Status"] in {"starting","running"}
+        cli("agent","stop",held_review,session=second)
+        assert wait(second,held_review)["Result"]["Stopped"]
+        config.unlink()
+    finally:
+        for sid,run in holds:
+            cli("agent","stop",run,session=sid)
+            assert wait(sid,run)["Result"]["Stopped"]
+
+    third=new()
+    reviewing=[]
+    try:
+        for session in (first,second):
+            hold=cli("agent","start","reviewer","--head","HEAD","--base","HEAD","--prompt","HOLD",session=session)["id"]
+            reviewing.append((session,hold))
+        error=invoke("agent","start","reviewer","--head","HEAD","--base","HEAD","--prompt","HOLD",session=third,ok=False)
+        assert "reviewer_slots_busy" in error,error
+        fault=start(third,"runtime-error","FAIL_RUNTIME")
+        failed=wait(third,fault)["Result"]
+        assert failed["Exit"]==4 and failed["Turn"]=="turn.failed"
+        follow=start(third,"runtime-recovered","WORKS")
+        assert wait(third,follow)["Result"]["Exit"]==0
+    finally:
+        for session,hold in reviewing:
+            cli("agent","stop",hold,session=session)
+            assert wait(session,hold)["Result"]["Stopped"]
+
+    worker=start(first,"feature","INCORRECT")
+    assert wait(first,worker)["Result"]["Turn"]=="turn.completed"
+    bad=cli("agent","start","reviewer","--for",worker,"--prompt","KNOWN_DEFECT",session=first)["id"]
+    assert wait(first,bad)["Result"]["Review"]["Verdict"]=="CHANGES_REQUIRED"
+    assert "unresolved" in invoke("git","integrate","--from",worker,"--reason","attempt",session=first,ok=False)
+    fixed=cli("agent","resume",worker,"--fix","--prompt","CORRECT",session=first)["id"]
+    observed=wait(first,fixed)
+    assert observed["Round"]==1 and observed["Resume"]==observed["Result"]["Thread"]
+    challenged=cli("agent","resume",bad,"--for",fixed,"--prompt","BROKEN_REPORT",session=first)["id"]
+    invalid=wait(first,challenged)
+    assert not invalid["Result"]["Review"] and "unavailable" in invalid["Result"]["Issue"]
+    good=cli("agent","resume",challenged,"--for",fixed,"--prompt","verify correct",session=first)["id"]
+    observed_review=wait(first,good)
+    assert observed_review["Result"]["Review"]["Verdict"]=="PASS"
+    commit=observed_review["Head"]
+    cli("session","record","--kind","disposition","--run",challenged,"--commit",commit,
+        "--text","Replacement review of exact revision passed.",session=first)
+    preview=cli("preview","start","--source","--","sleep","18",session=first)["id"]
+    assert "resource_busy" in invoke("git","integrate","--from",fixed,"--review",good,session=first,ok=False)
+    cli("preview","stop",preview,session=first)
+    assert preview_wait(first,preview)["Result"]["Stopped"]
+    integrated=cli("git","integrate","--from",fixed,"--review",good,session=first)["integrated"]
+    assert (tree/"feature.txt").read_text()=="CORRECT\n"
+    dependent=start(first,"dependent","USES_PREVIOUS")
+    assert wait(first,dependent)["Base"]==integrated
+    independent=start(second,"other","UNCHANGED_BRANCH")
+    assert wait(second,independent)["Base"]==git("rev-parse","HEAD")
+    preview=cli("preview","start","--artifact","--","sh","-c","printf ready; sleep 18",session=first)["id"]
+    cli("git","integrate","--from",dependent,"--reason","fixture verified",session=first)
+    assert cli("preview","status",preview,session=first)["execution"]["Head"]==integrated
+    cli("preview","stop",preview,session=first)
+    preview_wait(first,preview)
+    assert cli("clean","--apply",first)
+    assert not (sessions/first/"trees/feature").exists() and (sessions/second/"trees/other").exists()
+
+    # Exercise a real Git merge conflict without rolling back either version.
+    one=start(second,"one","CONFLICT_A")
+    two=start(second,"two","CONFLICT_B")
+    wait(second,one)
+    wait(second,two)
+    cli("git","integrate","--from",one,"--reason","fixture",session=second)
+    assert "resolve the native Git state" in invoke("git","integrate","--from",two,"--reason","fixture",session=second,ok=False)
+    second_tree=sessions/second/"integration"
+    assert git("status","--porcelain",cwd=second_tree).startswith("AA")
+    assert (sessions/second/"trees/two/shared.txt").read_text()=="CONFLICT_B\n"
+
+    # Corrupt a record, leave the conflicted session intact, and start again.
+    (sessions/first/"state.json").write_text("{")
+    invoke("resume",first)
+    assert new() not in {first,second}
+    invoke("stop","--cancel",first)
+    assert cli("status",first)["session"]["Intent"]=="cancel"
+    invoke("agent","start","worker","--task","no-restart","--prompt","WORKS",session=first,ok=False)
+    assert (repo/"untracked").read_text()=="user asset\n"
+    moved = root/"moved"
+    repo.rename(moved)
+    invoke("relocate",first,str(moved),cwd=moved)
+    assert cli("status",first,cwd=moved)["session"]["Project"]["Path"]==str(moved)
+    assert git("rev-parse","--show-toplevel",cwd=tree)==str(tree)
+print("AutoDev smoke passed (mock Codex, real Git and Linux processes)")
