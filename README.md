@@ -53,7 +53,7 @@ cd AutoDev
 mkdir -p dist
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 install -Dm755 dist/autodev ~/.local/bin/autodev
-autodev --version
+~/.local/bin/autodev --version
 ```
 
 在源码目录运行 `scripts/package-linux-amd64.sh v0.1.0` 可构建 Linux amd64 归档。 [打包脚本](scripts/package-linux-amd64.sh)

@@ -53,7 +53,7 @@ cd AutoDev
 mkdir -p dist
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 install -Dm755 dist/autodev ~/.local/bin/autodev
-autodev --version
+~/.local/bin/autodev --version
 ```
 
 From the source directory, run `scripts/package-linux-amd64.sh v0.1.0` to build the Linux amd64 archive. [Packaging script](scripts/package-linux-amd64.sh)
