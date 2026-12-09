@@ -1,14 +1,25 @@
 # AutoDev
 
-简体中文 · [English](README.en.md)
+简体中文 · [English](README_EN.md)
 
+**Local multi-agent development with Codex.**
+
+![Platform: Linux amd64 candidate](https://img.shields.io/badge/platform-Linux_amd64-blue)
+![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
+![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
+[![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)](docs/RELEASE_NOTES.md)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
-
-**在原生 Codex 终端中，协调本地 Git 项目的开发、审查和验收。**
 
 AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个 Codex 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
 
 当前版本为 **v0.1.0 本地候选**。 [候选发布说明](docs/RELEASE_NOTES.md)
+
+## 核心功能
+
+- **原生 Codex 会话**。沿用登录状态、沙盒、审批及 Hook 信任，退出后按会话 ID 恢复。
+- **按依赖关系协调开发**。Proxy 可直接处理简单任务，也可让 Worker 在独立 Git 工作树中并行开发。
+- **独立审查与有上限的返工**。只读 Reviewer 审查指定提交，Proxy 按任务累计返工轮次，并可在某项任务暂停后继续处理无关工作。
+- **本地候选与人工验收**。使用项目自己的命令启动 CLI、Web 或桌面候选，通过同一会话反馈。
 
 ## 快速开始
 
@@ -16,7 +27,7 @@ AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `aut
 
 - Linux 内核 5.3 或更新版本，运行环境需允许使用 pidfd 并可读取 `/proc`。候选包面向 Linux x86-64（amd64）。
 - Git 和已登录的 Codex CLI 均可从 `PATH` 调用。目标项目至少包含一个提交，并具备自己的构建和测试环境。
-- 从源码构建需要 Go 1.23 或更新版本，按 `go.mod` 声明。真实 Codex 验证环境为 Linux x86-64、内核 7.0.0-44-generic、Codex CLI 0.174.0、Git 2.53.0 和 Go 1.27.5。其他 Codex 版本尚未验证。 [验证记录](docs/VERIFICATION.md)
+- 从源码构建需要 Go 1.23 或更新版本，按 `go.mod` 声明。CI 配置使用的 Go 1.23.12 已完成本地构建和隔离冒烟验证。真实 Codex 验证环境为 Linux x86-64、内核 7.0.0-44-generic、Codex CLI 0.174.0、Git 2.53.0 和 Go 1.27.5。其他 Codex 版本尚未验证。 [源码核对](docs/SOURCE_VERIFICATION.md) · [真实验证记录](docs/VERIFICATION.md)
 
 ### 从源码安装
 
@@ -24,12 +35,12 @@ AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `aut
 
 ```bash
 mkdir -p dist
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 install -Dm755 dist/autodev ~/.local/bin/autodev
 autodev --version
 ```
 
-在源码目录运行 `bash scripts/package-linux-amd64.sh` 可构建 Linux amd64 候选包。 [打包脚本](scripts/package-linux-amd64.sh)
+在源码目录运行 `scripts/package-linux-amd64.sh v0.1.0` 可构建 Linux amd64 候选包。 [打包脚本](scripts/package-linux-amd64.sh)
 
 ### 在目标项目中使用
 
@@ -59,6 +70,7 @@ flowchart TD
     CLI -->|按需启动| Runner["AutoDev Runner"]
     CLI -->|记录| State["XDG 本地状态与日志"]
     Runner -->|codex exec| Worker["Worker · 独立 Git 工作树"]
+    Worker -->|按配置委派| Subagent["原生 Codex Sub Agent"]
     Runner -->|codex exec| Reviewer["Reviewer · 指定 Git 版本，只读"]
     Integration -->|源码或产物| Candidate["本地 CLI、Web 或桌面候选"]
     Runner -->|托管| Candidate
@@ -75,8 +87,13 @@ flowchart TD
     Plan -->|简单、低风险| Direct["Proxy 在集成树直接修改"]
     Plan -->|委派| Work["Worker 在独立工作树实现并验证"]
     Work --> Review["Reviewer 审查指定提交"]
-    Review -->|发现实际缺陷| Fix["Proxy 安排返工"]
+    Review -->|发现实际缺陷| Budget{"该任务还有可用返工或补救轮次？"}
+    Budget -->|有| Fix["恢复 Worker 修复并验证"]
     Fix --> Work
+    Budget -->|用尽| Pause["暂停该任务并保留成果与证据"]
+    Work -->|运行故障持续| Pause
+    Review -->|运行故障持续| Pause
+    Pause -->|继续无关工作| Plan
     Review -->|通过或基于证据完成处置| Integrate["Proxy 集成指定成果"]
     Integrate --> Verify["验证集成树并启动本地候选"]
     Direct --> Verify
@@ -87,6 +104,8 @@ flowchart TD
 ```
 
 集成工作树从目标项目的 HEAD 建立，原工作树里的未提交改动留在原处。Proxy 根据依赖关系安排并行工作，为下游任务选择适用的集成基线。通常恢复原 Worker 线程返工，再让原 Reviewer 审查修订后的准确提交。集成使用 Git cherry-pick，发生冲突时保留 Git 状态供处理。
+
+返工上限按逻辑任务累计。非零常规轮次用完后，只有明确提出新方案才可再补救一次。上限设为 `0` 会关闭自动返工和额外补救。暂停受影响的任务后，可以继续集成满足依赖与验证要求的无关任务。
 
 ## 常用命令
 
@@ -121,7 +140,7 @@ Proxy 使用目标项目自己的命令启动本地候选。桌面自动化遵�
 go test ./...
 go vet ./...
 mkdir -p dist
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 python3 tests/smoke.py ./dist/autodev
 ```
 

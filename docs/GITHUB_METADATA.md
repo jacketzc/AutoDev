@@ -8,6 +8,6 @@
 | Topics | `codex`, `codex-cli`, `multi-agent`, `git-worktree`, `developer-tools`, `cli`, `golang`, `linux` |
 | Website | Leave blank until a maintained public project page is available. |
 | Candidate wording | v0.1.0 local candidate · Linux amd64. [Candidate release notes](RELEASE_NOTES.md) |
-| License metadata | Pending maintainer decision. [License audit](LICENSE_AUDIT.md) |
+| License metadata | Pending explicit approval. The audit proposes MIT. [License audit](LICENSE_AUDIT.md) |
 
 Both READMEs use the CI badge for the `main` branch of `jacketzc/AutoDev`. Its workflow filename is `ci.yml`. The badge reports GitHub Actions run status after the workflow is present on the branch and has run. [CI workflow](../.github/workflows/ci.yml) · [GitHub workflow badge reference](https://docs.github.com/en/actions/how-tos/monitor-workflows/add-a-status-badge)

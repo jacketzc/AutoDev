@@ -12,11 +12,11 @@ The pinned modules below are recorded in `go.mod` and `go.sum`. Both appear in t
 | --- | --- | --- |
 | `github.com/BurntSushi/toml v1.4.0` | MIT, upstream `COPYING` | Include the original copyright and permission notice. |
 | `golang.org/x/sys v0.30.0` | BSD-3-Clause, upstream `LICENSE`, with upstream `PATENTS` | Include the upstream copyright, license terms and disclaimer in the distribution materials. Preserve the upstream patent notice alongside them. |
-| Go 1.27.5 runtime and standard library | Go toolchain `LICENSE` and `PATENTS` | Include applicable toolchain notices for the actual release build. Review the final linked packages for any additional component-specific notices. |
+| Go runtime and standard library | Go toolchain `LICENSE` and `PATENTS` | Include applicable notices from the toolchain used for the distributed binary. Review the final linked packages for any additional component-specific notices. |
 | Git and Codex CLI | Invoked as external executables | Confirm their executables and assets are absent from the final package when checking its contents. |
 
 ## Candidate for maintainer approval
 
-Consider **Apache-2.0** for the project if the rights holders want permissive reuse with an express contributor patent grant. Confirm who can grant the required rights, document the decision, and preserve the applicable third-party notices in the source or binary distribution materials as their terms require. Apache-2.0 is a recommendation pending that decision. This audit records no adoption of a project license. [Apache License 2.0](https://opensource.org/license/apache-2.0)
+**Proposal pending approval: MIT.** The MIT license would allow permissive reuse and require retaining the copyright and permission notices. Adoption requires explicit approval from the rights holders and confirmation of the copyright notice. The repository's licensing status remains undecided. Applicable third-party notices must accompany distributions as their terms require. [MIT license text](https://opensource.org/license/mit)
 
 The local candidate and test evidence can support maintainer review. Before any public source or binary distribution, confirm authorization for that distribution and inspect the exact package for notices, bundled components, demo provenance, and sensitive material.

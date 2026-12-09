@@ -13,7 +13,7 @@ Source baseline `9008ad5a7936e698b8816568592b21096fad6558`. This review covers t
 
 ## Verification scope
 
-The existing live Codex evidence covers Codex CLI 0.174.0, Git 2.53.0, Go 1.27.5 and Linux x86-64 on kernel 7.0.0-44-generic. Go 1.23 is the declared build minimum, and Linux 5.3 is the pidfd API floor. Testing at those minima, compatibility outside the recorded environment, post-reboot recovery and real-project acceptance remain unverified. [Candidate verification record](VERIFICATION.md)
+The existing live Codex evidence covers Codex CLI 0.174.0, Git 2.53.0, Go 1.27.5 and Linux x86-64 on kernel 7.0.0-44-generic. The recorded CI-toolchain verification built with Go 1.23.12 and completed the full smoke suite with a Codex fixture and real Git and Linux processes. That smoke run used Bubblewrap with network isolation and isolated process leases. Ordinary execution in the shared environment encountered the per-user Worker slot limit. Go 1.23.0 is the declared build minimum, and Linux 5.3 is the pidfd API floor. Testing at those exact minima, compatibility outside the recorded environment, post-reboot recovery and real-project acceptance remain unverified. [Candidate verification record](VERIFICATION.md)
 
 The CI workflow, release notes, package script, and demo are referenced at their intended paths in both READMEs. Verify those files and package contents on the integrated candidate. GitHub Actions status is available after the workflow runs on GitHub. [CI workflow](../.github/workflows/ci.yml) · [Release notes](RELEASE_NOTES.md) · [Packaging script](../scripts/package-linux-amd64.sh) · [Demo](DEMO.md)
 

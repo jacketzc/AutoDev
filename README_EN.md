@@ -2,13 +2,24 @@
 
 [简体中文](README.md) · English
 
-[![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
+**Local multi-agent development with Codex.**
 
-**Coordinate development, review, and acceptance for a local Git project from the native Codex terminal.**
+![Platform: Linux amd64 candidate](https://img.shields.io/badge/platform-Linux_amd64-blue)
+![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
+![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
+[![v0.1.0 local candidate](https://img.shields.io/badge/version-v0.1.0_local_candidate-orange)](docs/RELEASE_NOTES.md)
+[![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one Codex session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
 
 The current version is the **v0.1.0 local candidate**. [Candidate release notes](docs/RELEASE_NOTES.md)
+
+## Core features
+
+- **Native Codex sessions** preserve existing authentication, sandboxing, approvals, and hook trust. Resume the same session by ID.
+- **Development in dependency order** lets the Proxy handle simple changes directly or run Workers in parallel in separate Git worktrees.
+- **Independent review and bounded fixes** use read-only Reviewers on pinned commits. Fix limits apply per task, so independent work can continue when one task pauses.
+- **Local previews and human acceptance** use the project's own commands to launch CLI, web, or desktop candidates, with feedback in the same session.
 
 ## Quick start
 
@@ -16,7 +27,7 @@ The current version is the **v0.1.0 local candidate**. [Candidate release notes]
 
 - Linux kernel 5.3 or newer with access to pidfd and `/proc`. The candidate package targets Linux x86-64 (amd64).
 - Git and an authenticated Codex CLI on `PATH`. The target Git repository needs at least one commit and its own build and test tooling.
-- Go 1.23 or newer for source builds, as declared in `go.mod`. Verification with live Codex used Linux x86-64, kernel 7.0.0-44-generic, Codex CLI 0.174.0, Git 2.53.0, and Go 1.27.5. Other Codex versions are unverified. [Verification record](docs/VERIFICATION.md)
+- Go 1.23 or newer for source builds, as declared in `go.mod`. Go 1.23.12, the toolchain configured for CI, passed a local build and isolated smoke verification. Verification with live Codex used Linux x86-64, kernel 7.0.0-44-generic, Codex CLI 0.174.0, Git 2.53.0, and Go 1.27.5. Other Codex versions are unverified. [Source verification](docs/SOURCE_VERIFICATION.md) · [Live verification record](docs/VERIFICATION.md)
 
 ### Install from source
 
@@ -24,12 +35,12 @@ Run these commands from the AutoDev source directory. Add `~/.local/bin` to `PAT
 
 ```bash
 mkdir -p dist
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 install -Dm755 dist/autodev ~/.local/bin/autodev
 autodev --version
 ```
 
-From the source directory, run `bash scripts/package-linux-amd64.sh` to build the Linux amd64 candidate package. [Packaging script](scripts/package-linux-amd64.sh)
+From the source directory, run `scripts/package-linux-amd64.sh v0.1.0` to build the Linux amd64 candidate package. [Packaging script](scripts/package-linux-amd64.sh)
 
 ### Work in a project
 
@@ -59,6 +70,7 @@ flowchart TD
     CLI -->|Start on demand| Runner["AutoDev Runner"]
     CLI -->|Record| State["Local XDG state and logs"]
     Runner -->|codex exec| Worker["Worker · separate Git worktree"]
+    Worker -->|Delegate within configured limits| Subagent["Native Codex Sub Agent"]
     Runner -->|codex exec| Reviewer["Reviewer · exact Git revision, read-only"]
     Integration -->|Source or artifact| Candidate["Local CLI, web, or desktop candidate"]
     Runner -->|Manage process| Candidate
@@ -75,8 +87,13 @@ flowchart TD
     Plan -->|Simple, low-risk work| Direct["Proxy edits in the integration tree"]
     Plan -->|Delegated work| Work["Worker implements and tests in a separate worktree"]
     Work --> Review["Reviewer checks the exact commit"]
-    Review -->|Defect found| Fix["Proxy coordinates a fix"]
+    Review -->|Defect found| Budget{"Task eligible for another fix round or remedy?"}
+    Budget -->|Yes| Fix["Resume the Worker to fix and verify"]
     Fix --> Work
+    Budget -->|Exhausted| Pause["Pause this task and retain results and evidence"]
+    Work -->|Persistent runtime failure| Pause
+    Review -->|Persistent runtime failure| Pause
+    Pause -->|Continue independent work| Plan
     Review -->|Pass or evidence-based disposition| Integrate["Proxy integrates the exact result"]
     Integrate --> Verify["Test the integration tree and start a local candidate"]
     Direct --> Verify
@@ -87,6 +104,8 @@ flowchart TD
 ```
 
 The integration worktree starts at the target project's HEAD, with uncommitted changes left in the original checkout. The Proxy schedules parallel work around dependencies and picks an appropriate integration baseline for dependent tasks. It typically resumes the original Worker for a fix and the original Reviewer to check the corrected commit. Integration uses Git cherry-pick and preserves Git's conflict state for resolution.
+
+Fix rounds count against the same logical task. When a nonzero regular limit is exhausted, one additional attempt requires an explicit new approach. Setting the limit to `0` disables automatic fixes and the extra attempt. The Proxy can pause an affected task and still integrate independent work that meets its dependency and verification requirements.
 
 ## Common commands
 
@@ -121,7 +140,7 @@ Run these checks from the AutoDev source directory. The smoke test uses a Codex 
 go test ./...
 go vet ./...
 mkdir -p dist
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/autodev ./cmd/autodev
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
 python3 tests/smoke.py ./dist/autodev
 ```
 
