@@ -767,11 +767,11 @@ scan:
 		switch {
 		case responses.confirmed && !responses.invalid && responses.compaction < t.Line && !reset && scanner.Err() == nil:
 			last, t.Line = responses.total, responses.line
-		case responses.checkpointLine != 0:
+		case responses.checkpointLine != 0 && (last.Total == nil || *responses.checkpoint.Total > *last.Total):
 			last, t.Line = responses.checkpoint, responses.checkpointLine
 			t.Issues = append(t.Issues, "Native response coverage is incomplete. Last corroborated compaction-adjusted snapshot retained.")
 		default:
-			t.Issues = append(t.Issues, "Native response counters are uncorroborated or incomplete. Only token-count events are included.")
+			t.Issues = append(t.Issues, "Native response coverage is incomplete. Only token-count events are included.")
 		}
 	}
 	t.Observed = last.usage()

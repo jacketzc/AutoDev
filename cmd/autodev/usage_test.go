@@ -197,6 +197,7 @@ func TestUsageNativeResponseAccounting(t *testing.T) {
 		{"missing method version", strings.Replace(meta, "0.174.0", "0.175.0", 1) + pair + nextResponse, 25, 3, true},
 		{"corrupt tail", meta + pair + nextResponse + "{", 25, 3, true},
 		{"torn tail after corroborated compaction", meta + compactedPair + "{", 38, 4, true},
+		{"larger token count after malformed record", meta + compactedPair + "{\n" + snapshot(counts(69, 55, 11, 4)), 80, 8, true},
 		{"torn tail after uncorroborated response", meta + compactedPair + newest + "{", 38, 4, true},
 		{"malformed token count after newer corroboration", meta + compactedPair + newest + snapshot(both) + snapshot(`{"input_tokens":"bad"}`), 51, 7, true},
 	} {
@@ -208,8 +209,8 @@ func TestUsageNativeResponseAccounting(t *testing.T) {
 				(len(thread.Issues) > 0) != tc.gap {
 				t.Fatalf("unexpected response accounting: %+v", thread)
 			}
-			if tc.gap && tc.want >= 38 && !strings.Contains(strings.Join(thread.Issues, " "), "Last corroborated compaction-adjusted snapshot retained") {
-				t.Fatalf("missing corroborated snapshot coverage issue: %v", thread.Issues)
+			if tc.gap && tc.want >= 38 && !strings.Contains(strings.Join(thread.Issues, " "), "Native response coverage is incomplete") {
+				t.Fatalf("missing native response coverage issue: %v", thread.Issues)
 			}
 		})
 	}
