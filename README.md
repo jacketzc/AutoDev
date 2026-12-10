@@ -1,20 +1,20 @@
 # AutoDev
 
-**Local multi-agent development with Codex.**
+**Local multi-agent development with Codex and DeepSeek Harness.**
 
-AutoDev 是一个面向 Linux 的本地多 Agent 协同开发工具。它以原生 Codex 为交互入口，由 Proxy 按需组织任务拆分、并行开发、独立审查、返工、集成和本地验收。
+AutoDev 是一个面向 Linux 的本地多 Agent 协同开发工具。它以原生终端为交互入口，由 Proxy 按需组织任务拆分、并行开发、独立审查、返工、集成和本地验收。
 
-在已有提交的 Git 项目中运行 `autodev`，即可在 Codex 终端界面中提出需求和反馈。
+在已有提交的 Git 项目中运行 `autodev`，即可在所选 Agent 的原生终端界面中提出需求和反馈。默认使用 Codex。
 
 `Go` · `Linux` · `Codex CLI` · `Git Worktree`
 
-> v0.1.0 候选版。核心协作流程已在临时项目中使用真实 Codex 验证。
+> v0.2.0 本地开发候选。
 
 ## 为什么选择 AutoDev？
 
-复杂需求往往涉及多个开发任务、审查和测试。AutoDev 让 Proxy 在同一 Codex 会话中协调这些工作。
+复杂需求往往涉及多个开发任务、审查和测试。AutoDev 让 Proxy 在同一个原生会话中协调这些工作。
 
-- **原生交互**沿用 Codex TUI、登录状态及模型配置。
+- **原生交互**沿用所选后端的原生 TUI、登录和模型能力。
 - **按需协同**让 Proxy 直接完成简单任务，按依赖关系委派复杂任务。
 - **独立开发与审查**通过独立的 Worker 工作树和针对指定提交的只读审查实现。
 - **审查返工**由 Proxy 根据审查意见安排修复与复审，其间可继续处理无关任务。
@@ -27,7 +27,7 @@ AutoDev 是一个面向 Linux 的本地多 Agent 协同开发工具。它以原�
 ### 环境要求
 
 - Linux，内核 5.3 或更新版本，并具备 pidfd 支持。
-- Git 和已登录的 Codex CLI，均需可从 `PATH` 调用。
+- Git 及已登录的 Agent 后端。默认后端需要 `PATH` 上的 Codex CLI。
 - 源码构建需要 Go 1.23 或更新版本。
 - 目标 Git 项目至少包含一个提交，并具备自身的构建及测试环境。
 
@@ -53,9 +53,11 @@ autodev --version
 ```bash
 cd /path/to/your/project
 autodev
+autodev --agent codex
+autodev --agent deepseek /path/to/project
 ```
 
-进入原生 Codex 界面后，可以直接提出这样的需求。
+进入原生界面后，可以直接提出这样的需求。
 
 > 为当前项目增加搜索功能，遵循已有开发规范。自行安排开发、审查和测试，完成后启动候选软件供我验收。
 
@@ -68,14 +70,31 @@ autodev status
 autodev resume
 ```
 
+### DeepSeek Harness
+
+本地接入使用官方 DSH `0.2.2-rc.5`、`@deepseek-harness-tui/dsh-tui@0.20.2` 和 Node.js 24。Headless 角色需要 Linux x86-64、原生 Landlock 支持和 `/usr/bin/python3`。将兼容的 Node 加入 `PATH`，通过官方界面登录后启动 AutoDev。可以在 AutoDev 用户配置中设置安装位置。
+
+```toml
+default_agent = "codex"
+
+[agents.deepseek]
+executable = "dsh"
+tui_modules = "/absolute/path/to/verified/node_modules"
+# credentials = "/absolute/path/to/native/.credentials.yaml"
+```
+
+默认使用 DSH 启动器旁的 `node_modules` 和 `~/.dsh/.credentials.yaml`。单独安装 TUI 时，`tui_modules` 指向包含已验证 TUI 和 DSH 包的安装目录。凭证路径由原生组件读取。会话工作树、受管状态和 Git 元数据应放在 `/tmp` 之外，避免暴露在 Linux 原生 workspace-write 的共享临时写入范围内。
+
+CLI 的 `--agent` 覆盖配置中的 `default_agent`。Proxy、Worker 和 Reviewer 使用同一个会话后端，恢复时沿用已记录的后端。DSH Proxy 通过原生 `autodev_managed` 工具编排，变更操作请求原生单次审批。DSH 受管角色当前只提供经过隔离的本地 Shell 工具，暂不提供自动审批、视觉审查、桌面自动化、MCP 和子 Agent。详见 [使用与实现](docs/BEHAVIOR.md)。
+
 ## 架构
 
 ```mermaid
 flowchart TD
-    H["Human · 开发者"] <-->|需求与反馈| P["Proxy Codex<br/>原生 TUI · 任务调度"]
+    H["Human · 开发者"] <-->|需求与反馈| P["Proxy<br/>原生 TUI · 任务调度"]
     P <-->|CLI / JSON| A["AutoDev · Go CLI<br/>进程 · Git · 并发 · 会话"]
 
-    subgraph Agents ["按需启动的 Codex Agent"]
+    subgraph Agents ["按需启动的同一后端 Agent"]
         direction LR
         W["Worker × N<br/>独立 Worktree"]
         R["Reviewer × N<br/>只读审查"]

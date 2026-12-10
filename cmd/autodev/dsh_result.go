@@ -1,0 +1,87 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func readDSHResult(dir string, s Session, r Run, runner process, files []*os.File,
+	control <-chan os.Signal, stopping func() bool, result *Result) {
+	path := runDir(dir, r.ID)
+	id, final, err := readDSHExecution(filepath.Join(path, "stdout"), r)
+	result.Thread = id
+	switch {
+	case err != nil:
+		result.Issue = err.Error()
+		return
+	case result.Exit != 0 || result.Stopped || id == "":
+		result.Issue = "DeepSeek execution did not complete"
+		return
+	}
+	result.Turn = "turn.completed"
+	if r.Role != "reviewer" {
+		return
+	}
+	if result.Head != r.Head || result.Dirty {
+		result.Issue = "reviewed tree changed during execution"
+		return
+	}
+	result.Review, err = parseDSHReview(final)
+	if err == nil {
+		return
+	}
+	result.FormatIssue = err.Error()
+	result.Issue = "review format repair did not complete"
+	if stopping() {
+		result.Stopped = true
+		return
+	}
+	c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	if err != nil {
+		result.Issue = err.Error()
+		return
+	}
+	credentials, err := dshCredentials(c)
+	if err != nil {
+		result.Issue = err.Error()
+		return
+	}
+	repair := r
+	repair.ID = newID()
+	repair.Resume = id
+	repair.Prompt = dshAgentInput(Run{Role: r.Role, Task: r.Task, Base: r.Base, Head: r.Head,
+		Prompt: "Re-emit your previous review for the same target using the schema. Return only JSON. Preserve findings and verdict. Validation failed: " + result.FormatIssue})
+	repair.Args, err = prepareDSHHeadless(dir, repair, r.Args[0], credentials)
+	if err != nil {
+		result.Issue = err.Error()
+		return
+	}
+	correction := Result{Exit: -1}
+	err = runManagedProcess(dir, path, s, repair, ".format-repair", runner, files, control, stopping, &correction)
+	result.FormatRepairExit = &correction.Exit
+	result.Stopped = correction.Stopped
+	if err != nil {
+		result.Issue = err.Error()
+		return
+	}
+	same, final, err := readDSHExecution(filepath.Join(path, "stdout.format-repair"), repair)
+	if err != nil {
+		result.Issue = err.Error()
+		return
+	}
+	if correction.Exit != 0 || correction.Stopped || same != id {
+		return
+	}
+	current, err := head(r.Tree)
+	if err != nil || current != r.Head || cleanTree(r.Tree) != nil {
+		result.Issue = "reviewed tree changed during format repair"
+		return
+	}
+	result.Review, err = parseDSHReview(final)
+	if err != nil {
+		result.Issue = fmt.Sprintf("invalid review after one format repair: %v", err)
+		return
+	}
+	result.Issue = ""
+}

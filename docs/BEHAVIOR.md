@@ -8,13 +8,21 @@ Worker 和 Reviewer 共享 `codex exec` 执行层。Worker 使用目标 Worktree
 
 各个 Worker 有独立 Worktree，创建时绑定实际 Commit。Worker 完成但原生沙盒禁止写入 Git 元数据时，Proxy 可在检查文件后对一次 `agent capture RUN --commit-message MESSAGE -- PATHS` 申请原生权限。该命令只提交指定路径并记录准确版本，裸 `agent capture RUN` 仍可登记已完成的提交。复审修订版时，`agent resume REVIEWER_RUN --for CORRECTED_WORKER_RUN --prompt TEXT` 在原独立线程中检查新的精确目标。默认从最新集成 HEAD 开始，也可指定适用基线。集成选择记录的精确版本，按基线范围执行 Git cherry-pick。冲突保留原生状态，可在确认解决并重验后使用 `git integrate ... --resolved HEAD` 登记结果。若回到原 HEAD，显式 `--retry` 可重试先前的同一集成。集成记录仅反映本地成果。认可与正式交付权限用不同记录，目标变化与中断恢复由 Proxy 核对实际 Git 状态后决定。
 
+## DeepSeek Harness
+
+`--agent deepseek` 选择固定版本的 DSH TUI，通过小型 Cordis 插件绑定原生 Agent、Session、集成目录和本次启动。变更类受管工具先走原生审批，再用一次性调用凭据进入相同的 AutoDev 操作。切换到其他原生角色或失效的绑定不能发起受管调用。已经接纳的独立 Runner 继续使用 AutoDev 的槽位、日志和停止机制。
+
+Worker 和 Reviewer 通过官方 `dsh headless` 运行，分别使用原生 workspace-write 和 read-only，在模型连接之外限制 Shell。Worker 使用自己的工作树与私有临时目录。Reviewer 的工具禁止网络连接，审查使用准确的 Base/Head 和既有 JSON Schema。退出码、原生 Session 与完整终止事件共同决定是否完成。可在同一个 Reviewer Session 内自动补救一次格式错误，独立保存日志，不占逻辑缺陷返工次数。
+
+只有用户级 `config.toml` 接受 `[agents.codex]` 和 `[agents.deepseek]` 的程序设置。`default_agent` 沿用原配置层级，新建时还可用 `--agent` 覆盖。恢复使用记录的后端，旧 Codex 会话兼容读取。
+
 ## 进程和恢复
 
 每个非交互实例由同一可执行文件的按需 Runner 托管。Runner 与执行进程继承已经获准的权限和资源租约。进程归属结合 Linux boot ID、进程启动时间、进程会话及 pidfd；有 PID 复用或身份不清楚时会保留状态供检查。待启动或运行实例占用槽位，其余记录不占用。项目级生效上限收紧本项目的占用，用户级上限覆盖不同项目。没有常驻进程。候选项目命令应以前台方式运行。自行脱离 Linux 进程会话的外部程序超出 Runner 的管理范围。
 
 - 退出 Proxy 保留工作树和已启动的普通任务。再次打开同一会话会核对原生 ID。
 - `autodev stop [ID]` 暂停，`autodev stop --cancel [ID]` 取消相关 Worker、Reviewer 和桌面自动化。`--abandon` 记录放弃，已有成果仍保留。运行中的候选应用可用 `preview stop` 单独停止。已取消的开发任务由显式新需求或人工处置后继续。
-- 会话 JSON 使用原子替换和备份。原生会话无法恢复时，`autodev resume --recover [ID]` 以任务、实际 Git 状态和已保存记录开启新原生线程。
+- 会话 JSON 使用原子替换和备份。原生会话无法恢复时，`autodev resume --recover [ID]` 以任务、实际 Git 状态和已保存记录在原后端开启新原生会话。
 - 移动仓库后，用 `autodev relocate ID PATH` 将已有会话重新关联到含其原 Worktree 注册信息的仓库。
 - `autodev clean` 检查可清理的 Worker Worktree，`--apply` 才执行删除。有运行实例、未集成结果、未提交或 ignored 文件的 Worktree 保留。可达分支和结果引用保留。
 

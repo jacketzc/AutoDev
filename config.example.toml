@@ -1,7 +1,9 @@
-# AutoDev V0.1.0 — 已确认的默认配置
+# AutoDev V0.2.0 — 已确认的默认配置
 # 无配置文件时，程序必须提供等效内置默认值。
 # 以下两个并发上限是当前 OS 用户下所有 AutoDev 会话的总上限，
 # 项目或单次调用只能进一步收紧其使用范围。
+default_agent = "codex"
+
 max_workers = 3
 max_reviewers = 2
 
@@ -23,3 +25,12 @@ allow_visual_review = true
 # disabled: 禁止真实桌面自动化（不禁止项目允许的非干扰式验证）。
 # 所有模式均遵循目标项目明确的桌面验证要求。
 desktop_control = "temporary"
+
+# 以下 agents 表只允许写在用户级 config.toml。
+# [agents.codex]
+# executable = "codex"
+#
+# [agents.deepseek]
+# executable = "dsh"
+# tui_modules = "/absolute/path/to/verified/node_modules"
+# credentials = "/absolute/path/to/native/.credentials.yaml"

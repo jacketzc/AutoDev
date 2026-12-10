@@ -23,7 +23,7 @@ func TestConfigLayering(t *testing.T) {
 		}
 	}
 	c, _, err := loadConfig(root, "")
-	if err != nil || c != (Config{3, 2, 2, 2, true, "temporary"}) {
+	if err != nil || c.Workers != 3 || c.Reviewers != 2 || c.Subagents != 2 || c.Retries != 2 || !c.Visual || c.Desktop != "temporary" || c.DefaultAgent != codexAgent || c.Agents.Codex.Executable != "codex" || c.Agents.DeepSeek.Executable != "dsh" {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 	write(configPath(), "max_workers = 2\nallow_visual_review = false\n")
@@ -115,5 +115,74 @@ func TestRoleParameters(t *testing.T) {
 	if !strings.Contains(joined, "sandbox_mode=\"read-only\"") || !strings.Contains(joined, "--output-schema") ||
 		!strings.HasSuffix(joined, r.Resume+" -") {
 		t.Fatal(joined)
+	}
+}
+
+func TestAgentSettingsTrustAndPrecedence(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := atomicFile(path, []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	projectConfig := filepath.Join(root, ".autodev.toml")
+	overlay := filepath.Join(root, "override.toml")
+	write(configPath(), "default_agent = 'deepseek'\n[agents.codex]\nexecutable = '/trusted/codex'\n")
+	write(projectConfig, "default_agent = 'codex'\n")
+	write(overlay, "default_agent = 'deepseek'\n")
+	c, _, err := loadConfig(root, overlay)
+	if err != nil || c.DefaultAgent != dshAgent || c.Agents.Codex.Executable != "/trusted/codex" {
+		t.Fatalf("effective agent settings: %+v, %v", c, err)
+	}
+	write(projectConfig, "[agents.codex]\nexecutable = '/project/program'\n")
+	if _, _, err := loadConfig(root, overlay); err == nil || !strings.Contains(err.Error(), "user configuration") {
+		t.Fatalf("project executable accepted: %v", err)
+	}
+	write(projectConfig, "default_agent = 'codex'\n")
+	write(overlay, "[agents.deepseek]\nexecutable = '/override/program'\n")
+	if _, _, err := loadConfig(root, overlay); err == nil || !strings.Contains(err.Error(), "user configuration") {
+		t.Fatalf("override executable accepted: %v", err)
+	}
+}
+
+func TestSavedAgent(t *testing.T) {
+	dir := t.TempDir()
+	s := Session{Version: 1, ID: filepath.Base(dir), Project: Project{Common: "/git/common"}}
+	if err := saveSession(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadSession(dir)
+	if err != nil || got.Agent != codexAgent || got.Version != 1 {
+		t.Fatalf("legacy state: %+v, %v", got, err)
+	}
+	state := filepath.Join(dir, "state.json")
+	s.Version = 2
+	if err := writeJSON(state, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSession(dir); err == nil {
+		t.Fatal("new state with missing agent accepted via legacy backup")
+	}
+	s.Agent = dshAgent
+	if err := writeJSON(state, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSession(dir); err == nil {
+		t.Fatal("conflicting agent accepted")
+	}
+	if err := saveSession(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicFile(state, []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = loadSession(dir)
+	if err != nil || got.Agent != dshAgent {
+		t.Fatalf("DeepSeek backup: %+v, %v", got, err)
 	}
 }

@@ -18,15 +18,33 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
+
+const (
+	codexAgent = "codex"
+	dshAgent   = "deepseek"
+)
+
+type AgentPrograms struct {
+	Codex struct {
+		Executable string `toml:"executable"`
+	} `toml:"codex"`
+	DeepSeek struct {
+		Executable  string `toml:"executable"`
+		TUIModules  string `toml:"tui_modules"`
+		Credentials string `toml:"credentials"`
+	} `toml:"deepseek"`
+}
 
 type Config struct {
-	Workers   int    `toml:"max_workers"`
-	Reviewers int    `toml:"max_reviewers"`
-	Subagents int    `toml:"max_subagents_per_worker"`
-	Retries   int    `toml:"max_review_retries"`
-	Visual    bool   `toml:"allow_visual_review"`
-	Desktop   string `toml:"desktop_control"`
+	Workers      int           `toml:"max_workers"`
+	Reviewers    int           `toml:"max_reviewers"`
+	Subagents    int           `toml:"max_subagents_per_worker"`
+	Retries      int           `toml:"max_review_retries"`
+	Visual       bool          `toml:"allow_visual_review"`
+	Desktop      string        `toml:"desktop_control"`
+	DefaultAgent string        `toml:"default_agent"`
+	Agents       AgentPrograms `toml:"agents"`
 }
 
 type Project struct {
@@ -35,6 +53,7 @@ type Project struct {
 
 type Session struct {
 	Version  int
+	Agent    string `json:",omitempty"`
 	ID       string
 	Project  Project
 	Proxy    string
@@ -71,16 +90,18 @@ type Run struct {
 }
 
 type Result struct {
-	Exit     int
-	Error    string
-	Thread   string
-	Turn     string
-	Head     string
-	Dirty    bool
-	Review   *Review
-	Issue    string
-	Stopped  bool
-	Finished time.Time
+	FormatIssue      string `json:",omitempty"`
+	FormatRepairExit *int   `json:",omitempty"`
+	Exit             int
+	Error            string
+	Thread           string
+	Turn             string
+	Head             string
+	Dirty            bool
+	Review           *Review
+	Issue            string
+	Stopped          bool
+	Finished         time.Time
 }
 
 func xdg(key, fallback string) string {
@@ -95,19 +116,20 @@ func configPath() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"
 func storage() string    { return filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "sessions") }
 
 func loadConfig(project, explicit string) (Config, Config, error) {
-	effective := Config{Workers: 3, Reviewers: 2, Subagents: 2, Retries: 2, Visual: true, Desktop: "temporary"}
-	paths := []string{configPath()}
+	effective := Config{Workers: 3, Reviewers: 2, Subagents: 2, Retries: 2, Visual: true, Desktop: "temporary", DefaultAgent: codexAgent}
+	effective.Agents.Codex.Executable = codexAgent
+	effective.Agents.DeepSeek.Executable = "dsh"
+	paths := []string{configPath(), "", explicit}
 	if project != "" {
-		paths = append(paths, filepath.Join(project, ".autodev.toml"))
+		paths[1] = filepath.Join(project, ".autodev.toml")
 	}
-	paths = append(paths, explicit)
 	global := effective
 	for i, path := range paths {
 		if path == "" {
 			continue
 		}
-		err := decodeConfig(path, &effective)
-		if errors.Is(err, os.ErrNotExist) && (i == 0 || path != explicit) {
+		err := decodeConfig(path, &effective, i == 0)
+		if errors.Is(err, os.ErrNotExist) && i != 2 {
 			continue
 		}
 		if err != nil {
@@ -122,13 +144,16 @@ func loadConfig(project, explicit string) (Config, Config, error) {
 	return effective, global, nil
 }
 
-func decodeConfig(path string, c *Config) error {
+func decodeConfig(path string, c *Config, trusted bool) error {
 	meta, err := toml.DecodeFile(path, c)
 	if err != nil {
 		return err
 	}
 	if keys := meta.Undecoded(); len(keys) > 0 {
 		return fmt.Errorf("unknown setting %s", keys[0])
+	}
+	if meta.IsDefined("agents") && !trusted {
+		return errors.New("agents settings are only allowed in the user configuration")
 	}
 	if c.Workers < 0 || c.Reviewers < 0 || c.Subagents < 0 || c.Retries < 0 {
 		return errors.New("counts must be non-negative")
@@ -201,15 +226,33 @@ func writeJSON(path string, value any) error {
 }
 
 func loadSession(dir string) (Session, error) {
-	var s Session
+	var state Session
 	for _, name := range []string{"state.json", "state.json.bak"} {
-		s = Session{}
-		if readJSON(filepath.Join(dir, name), &s) == nil && s.Version == 1 && s.ID == filepath.Base(dir) && s.Project.Common != "" {
-			if name == "state.json.bak" {
-				fmt.Fprintln(os.Stderr, "Using backup state for session", s.ID)
-			}
-			return s, nil
+		var s Session
+		if readJSON(filepath.Join(dir, name), &s) != nil || s.ID != filepath.Base(dir) || s.Project.Common == "" {
+			continue
 		}
+		switch {
+		case s.Version == 1 && s.Agent == "":
+			s.Agent = codexAgent
+		case s.Version == 1 && s.Agent == codexAgent:
+		case s.Version == 2 && validAgent(s.Agent):
+		default:
+			return Session{}, fmt.Errorf("session %s: invalid state version or saved agent %q in %s", s.ID, s.Agent, name)
+		}
+		if state.ID != "" {
+			if state.Agent != s.Agent {
+				return Session{}, fmt.Errorf("session %s: saved agent conflicts with backup", s.ID)
+			}
+			return state, nil
+		}
+		if name == "state.json.bak" {
+			fmt.Fprintln(os.Stderr, "Using backup state for session", s.ID)
+		}
+		state = s
+	}
+	if state.ID != "" {
+		return state, nil
 	}
 	return Session{}, fmt.Errorf("session %s: state and backup unavailable", filepath.Base(dir))
 }

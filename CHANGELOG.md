@@ -1,5 +1,11 @@
 # 更新记录
 
+## v0.2.0 本地开发候选
+
+- 增加会话级 Agent 选择、用户级程序位置和旧 Codex 会话兼容读取。
+- 接入 DSH TUI Proxy 与官方 Headless Worker、Reviewer，复用现有工作树、槽位、Git 交接、集成及验收流程。
+- 增加原生受管调用身份和单次审批、Headless 终止校验、Reviewer 工具隔离与独立格式补救日志。
+
 ## v0.1.0 本地候选
 
 - 新建与精确恢复原生 Codex 会话，按实际 Git HEAD 准备独立集成 Worktree。
