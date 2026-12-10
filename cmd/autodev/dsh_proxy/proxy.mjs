@@ -23,8 +23,8 @@ Review the exact result: ["agent","start","reviewer","--for","WORKER_RUN","--pro
 Repair and re-review: ["agent","resume","WORKER_RUN","--fix","--prompt","Fix the reported defect."] and ["agent","resume","REVIEWER_RUN","--for","CORRECTED_WORKER_RUN","--prompt","Verify the repair."]
 Integrate: ["git","integrate","--from","WORKER_RUN","--review","REVIEWER_RUN"].
 Run project checks or a preview: ["preview","start","--source","--","COMMAND","ARG"], then ["preview","status","PREVIEW_RUN"].
-Record scoped decisions: ["session","record","--kind","requirement","--text","REQUIREMENT"]. Kinds: requirement, disposition, acceptance, delivery, pause, complete. Record acceptance or delivery authority only after explicit Human authorization of the exact scope.
-Record a defect repair round only if it has not been counted by --fix: ["session","round","--task","NAME"].
+When a session note is needed, use ["session","record","--kind","KIND","--text","TEXT"]. Kinds: requirement, disposition, acceptance, delivery, pause, complete. Acceptance and delivery require --commit COMMIT and explicit Human authorization of the exact scope.
+Count a direct Proxy defect repair with the following command. Worker --fix and --remedy already count their own rounds: ["session","round","--task","NAME"].
 Other commands: agent status [RUN], agent stop RUN, preview stop RUN, preview restart RUN.
 Read-only help, status, wait, and result ordinarily need no approval. Native approval handles mutations, including starting Workers and Reviewers.`
 
