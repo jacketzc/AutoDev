@@ -486,7 +486,11 @@ func tornUsageTail(line []byte) bool {
 		if err != nil || !ok {
 			return false
 		}
-		key = strings.ToLower(key)
+		folded := strings.ToLower(key)
+		if key != folded && (folded == "type" || folded == "thread_id") {
+			return false
+		}
+		key = folded
 		if seen[key] || key == "thread_id" {
 			return false
 		}
@@ -507,7 +511,8 @@ func tornUsageTail(line []byte) bool {
 			return ordinary && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
 		}
 	}
-	return false
+	_, err := decoder.Token()
+	return ordinary && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
 }
 
 func usageEvent(line []byte) (event codexEvent, err error) {
@@ -520,6 +525,9 @@ func usageEvent(line []byte) (event codexEvent, err error) {
 		if key != folded && (folded == "type" || folded == "thread_id") {
 			return event, os.ErrInvalid
 		}
+	}
+	if bytes.Equal(fields["thread_id"], []byte("null")) {
+		return event, os.ErrInvalid
 	}
 	if err := json.Unmarshal(line, &event); err != nil || event.Type == "" {
 		return event, os.ErrInvalid
