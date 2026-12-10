@@ -71,7 +71,10 @@ def prepare(args):
     version = json.loads(package.read_text())["version"]
     if version != TUI_VERSION:
         raise ValueError(f"expected TUI {TUI_VERSION}; found {version}")
-    root = Path(tempfile.mkdtemp(prefix="autodev-dsh-live-", dir=args.temp_parent)).resolve()
+    parent = args.temp_parent.resolve(strict=True)
+    if Path("/tmp") in (parent, *parent.parents):
+        raise ValueError("--temp-parent must be outside /tmp, which DeepSeek grants to native shell tools")
+    root = Path(tempfile.mkdtemp(prefix="autodev-dsh-live-", dir=parent)).resolve()
     print(f"Fixture and private evidence: {root}", flush=True)
     shutil.copytree(HERE / "fixture", root / "project", ignore=shutil.ignore_patterns("__pycache__"))
     # Internal candidate calls may sanitize Git's environment. These local
@@ -315,7 +318,8 @@ def main():
     run.add_argument("binary", type=Path)
     for option in ("--dsh", "--tui-modules", "--credentials"):
         run.add_argument(option, required=True, type=Path)
-    run.add_argument("--temp-parent", type=Path, default=Path("/tmp"))
+    run.add_argument("--temp-parent", type=Path, required=True,
+                     help="writable fixture parent outside /tmp")
     actions.add_parser("resume", help="open the same native session for the approval probes").add_argument("root", type=Path)
     actions.add_parser("cancel", help="request cancellation of the disposable session").add_argument("root", type=Path)
     check = actions.add_parser("check", help="collect evidence and verify the native workflow")

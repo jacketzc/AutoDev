@@ -239,8 +239,13 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		if prior.Result != nil {
 			r.Resume = prior.Result.Thread
 		}
-		if r.Resume == "" && s.Agent == codexAgent {
-			r.Resume, _ = executionEvents(filepath.Join(runDir(dir, key), "stdout"))
+		if r.Resume == "" {
+			stdout := filepath.Join(runDir(dir, key), "stdout")
+			if s.Agent == dshAgent {
+				r.Resume, _, _ = readDSHExecution(stdout, old)
+			} else {
+				r.Resume, _ = executionEvents(stdout)
+			}
 		}
 		if r.Resume == "" {
 			return errors.New("no exact native Session ID; start a replacement on the same logical task")

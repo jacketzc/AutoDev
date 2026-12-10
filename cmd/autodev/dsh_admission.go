@@ -32,10 +32,39 @@ func readDSHBinding(dir, generation string) (dshBinding, error) {
 	if err != nil {
 		return binding, err
 	}
-	if binding.Generation != generation || !threadID.MatchString(binding.NativeID) || binding.Tree != integration(dir) {
+	tree, err := canonical(integration(dir))
+	if err != nil {
+		return binding, err
+	}
+	if generation == "" || binding.Generation != generation || !threadID.MatchString(binding.NativeID) || binding.Tree != tree {
 		return binding, errors.New("DeepSeek Proxy binding does not match this launch")
 	}
 	return binding, nil
+}
+
+// The native binding can reach disk just before the Proxy owner exits. Adopt
+// that exact ID on the next launch while holding the Proxy lease.
+func recoverDSHBinding(dir string, s Session) (Session, error) {
+	path := filepath.Join(dir, "dsh-proxy", "binding.json")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	} else if err != nil {
+		return s, err
+	}
+	var previous proxyProcess
+	if err := readJSON(filepath.Join(dir, "proxy.json"), &previous); err != nil {
+		return s, fmt.Errorf("cannot verify prior DeepSeek binding: %w", err)
+	}
+	binding, err := readDSHBinding(dir, previous.Token)
+	if err != nil {
+		// A later launch may have failed before publishing its own binding.
+		// The already recorded exact ID remains authoritative in that case.
+		if binding.Generation != previous.Token && binding.NativeID == s.Proxy && s.Proxy != "" {
+			return s, nil
+		}
+		return s, fmt.Errorf("cannot verify prior DeepSeek binding; use resume --recover to replace it: %w", err)
+	}
+	return recordProxyID(dir, binding.NativeID)
 }
 
 func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions string, control proxyProcess, lease *os.File, recoverMode bool) error {

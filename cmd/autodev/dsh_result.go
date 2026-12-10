@@ -57,6 +57,8 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 		result.Issue = err.Error()
 		return
 	}
+	// Launch checks both the stop marker and queued signals after preparing the
+	// next native invocation.
 	correction := Result{Exit: -1}
 	err = runManagedProcess(dir, path, s, repair, ".format-repair", runner, files, control, stopping, &correction)
 	result.FormatRepairExit = &correction.Exit

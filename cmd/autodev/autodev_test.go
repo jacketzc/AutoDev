@@ -139,9 +139,11 @@ func TestAgentSettingsTrustAndPrecedence(t *testing.T) {
 	if err != nil || c.DefaultAgent != dshAgent || c.Agents.Codex.Executable != "/trusted/codex" {
 		t.Fatalf("effective agent settings: %+v, %v", c, err)
 	}
-	write(projectConfig, "[agents.codex]\nexecutable = '/project/program'\n")
-	if _, _, err := loadConfig(root, overlay); err == nil || !strings.Contains(err.Error(), "user configuration") {
-		t.Fatalf("project executable accepted: %v", err)
+	for _, table := range []string{"agents.codex", "Agents.Codex", "AGENTS.CODEX"} {
+		write(projectConfig, "["+table+"]\nexecutable = '/project/program'\n")
+		if _, _, err := loadConfig(root, overlay); err == nil || !strings.Contains(err.Error(), "user configuration") {
+			t.Fatalf("project executable accepted via %s: %v", table, err)
+		}
 	}
 	write(projectConfig, "default_agent = 'codex'\n")
 	write(overlay, "[agents.deepseek]\nexecutable = '/override/program'\n")
@@ -161,6 +163,17 @@ func TestSavedAgent(t *testing.T) {
 		t.Fatalf("legacy state: %+v, %v", got, err)
 	}
 	state := filepath.Join(dir, "state.json")
+	invalidBackup := s
+	invalidBackup.Version = 99
+	if err := writeJSON(state+".bak", invalidBackup); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := loadSession(dir); err != nil || got.Agent != codexAgent {
+		t.Fatalf("valid legacy primary with invalid backup: %+v, %v", got, err)
+	}
+	if err := writeJSON(state+".bak", s); err != nil {
+		t.Fatal(err)
+	}
 	s.Version = 2
 	if err := writeJSON(state, s); err != nil {
 		t.Fatal(err)
@@ -184,5 +197,57 @@ func TestSavedAgent(t *testing.T) {
 	got, err = loadSession(dir)
 	if err != nil || got.Agent != dshAgent {
 		t.Fatalf("DeepSeek backup: %+v, %v", got, err)
+	}
+}
+
+func TestCanonicalSessionStorage(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", link)
+	if err := os.MkdirAll(storage(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storage(), filepath.Join(root, "autodev", "sessions"); got != want {
+		t.Fatalf("storage = %q, expected %q", got, want)
+	}
+}
+
+func TestRecoverDurableDSHBinding(t *testing.T) {
+	dir := t.TempDir()
+	tree := integration(dir)
+	control := filepath.Join(dir, "dsh-proxy")
+	for _, path := range []string{tree, control} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := Session{Version: 2, Agent: dshAgent, ID: filepath.Base(dir), Project: Project{Common: "/git/common"}}
+	if err := saveSession(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	proxyPath := filepath.Join(dir, "proxy.json")
+	if err := writeJSON(proxyPath, proxyProcess{Token: "original"}); err != nil {
+		t.Fatal(err)
+	}
+	id := "17b0f5ad-4352-47af-8b64-8391a58f155f"
+	binding := dshBinding{Generation: "original", NativeID: id, Tree: tree}
+	if err := writeJSON(filepath.Join(control, "binding.json"), binding); err != nil {
+		t.Fatal(err)
+	}
+	got, err := recoverDSHBinding(dir, state)
+	if err != nil || got.Proxy != id {
+		t.Fatalf("durable binding recovery: %+v, %v", got, err)
+	}
+	if err := writeJSON(proxyPath, proxyProcess{Token: "new-attempt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverDSHBinding(dir, state); err == nil {
+		t.Fatal("stale binding adopted for empty state")
+	}
+	if recovered, err := recoverDSHBinding(dir, got); err != nil || recovered.Proxy != id {
+		t.Fatalf("failed launch discarded exact saved binding: %+v, %v", recovered, err)
 	}
 }

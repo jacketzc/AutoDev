@@ -10,10 +10,11 @@ Use a Linux terminal with Git, Python 3.11 or later, `zstd`, Node 24, the verifi
 python3 tests/dsh-live/live.py run ./dist/autodev \
   --dsh "$DSH_EXECUTABLE" \
   --tui-modules "$PINNED_NODE_MODULES" \
-  --credentials "$DSH_NATIVE_CREDENTIALS"
+  --credentials "$DSH_NATIVE_CREDENTIALS" \
+  --temp-parent "$PRIVATE_FIXTURE_PARENT"
 ```
 
-Keep the printed fixture root for the next commands. The launcher runs `autodev --agent deepseek PROJECT` with fixture-scoped XDG directories and a trusted user config. It uses the credentials path by reference. The default temp parent is `/tmp`. `--temp-parent` can point to an existing private parent with space for worktrees and logs. Normal per-user worker and reviewer slots still apply. A concurrent session that exhausts those slots is a recorded blocker.
+Keep the printed fixture root for the next commands. The launcher runs `autodev --agent deepseek PROJECT` with fixture-scoped XDG directories and a trusted user config. It uses the credentials path by reference. `--temp-parent` must point to an existing private directory outside `/tmp` with space for worktrees and logs. The native shell write policy includes `/tmp`. Normal per-user worker and reviewer slots still apply. A concurrent session that exhausts those slots is a recorded blocker.
 
 Wait for the DSH input, paste the displayed `workflow.txt` as a single line, then press Enter separately. This reproduces the R2.1 terminal technique and leaves the prompt and all approval input on the Human's terminal.
 

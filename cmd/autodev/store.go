@@ -113,7 +113,13 @@ func xdg(key, fallback string) string {
 }
 
 func configPath() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "config.toml") }
-func storage() string    { return filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "sessions") }
+func storage() string {
+	path := filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "sessions")
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
 
 func loadConfig(project, explicit string) (Config, Config, error) {
 	effective := Config{Workers: 3, Reviewers: 2, Subagents: 2, Retries: 2, Visual: true, Desktop: "temporary", DefaultAgent: codexAgent}
@@ -152,8 +158,12 @@ func decodeConfig(path string, c *Config, trusted bool) error {
 	if keys := meta.Undecoded(); len(keys) > 0 {
 		return fmt.Errorf("unknown setting %s", keys[0])
 	}
-	if meta.IsDefined("agents") && !trusted {
-		return errors.New("agents settings are only allowed in the user configuration")
+	if !trusted {
+		for _, key := range meta.Keys() {
+			if len(key) != 0 && strings.EqualFold(key[0], "agents") {
+				return errors.New("agents settings are only allowed in the user configuration")
+			}
+		}
 	}
 	if c.Workers < 0 || c.Reviewers < 0 || c.Subagents < 0 || c.Retries < 0 {
 		return errors.New("counts must be non-negative")
@@ -238,6 +248,9 @@ func loadSession(dir string) (Session, error) {
 		case s.Version == 1 && s.Agent == codexAgent:
 		case s.Version == 2 && validAgent(s.Agent):
 		default:
+			if state.ID != "" {
+				return state, nil
+			}
 			return Session{}, fmt.Errorf("session %s: invalid state version or saved agent %q in %s", s.ID, s.Agent, name)
 		}
 		if state.ID != "" {

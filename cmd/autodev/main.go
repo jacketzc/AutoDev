@@ -270,6 +270,9 @@ func startSession(path, selected string) error {
 		return errors.New("--approve-for-me is only supported for Codex")
 	}
 	s := Session{Version: 2, Agent: selected, ID: newID(), Project: project, Created: time.Now()}
+	if err := os.MkdirAll(storage(), 0700); err != nil {
+		return err
+	}
 	dir := filepath.Join(storage(), s.ID)
 	for _, sub := range []string{"trees", "runs", "tasks", "notes"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
@@ -425,6 +428,12 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	}
 	control := proxyProcess{Token: newID(), Owner: owner}
 	controlPath := filepath.Join(dir, "proxy.json")
+	if s.Agent == dshAgent && !recoverMode {
+		s, err = recoverDSHBinding(dir, s)
+		if err != nil {
+			return err
+		}
+	}
 	if err := writeJSON(controlPath, control); err != nil {
 		return err
 	}

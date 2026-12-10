@@ -449,6 +449,15 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 	if s.Agent == codexAgent && (r.Role == "worker" || r.Role == "reviewer") {
 		cmd.Stdin = strings.NewReader(r.Prompt)
 	}
+	select {
+	case <-control:
+		result.Stopped = true
+	default:
+	}
+	if result.Stopped || stopping() {
+		result.Stopped = true
+		return nil
+	}
 	if err = cmd.Start(); err != nil {
 		return err
 	}
