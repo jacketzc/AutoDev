@@ -21,6 +21,8 @@ const usage = `AutoDev v` + version + `
   autodev resume --recover [id]   open a replacement thread using retained context
   autodev relocate ID PATH        reconnect a moved Git repository
   autodev status [id]             list local sessions or inspect one
+  autodev usage [SESSION_ID] [--json]
+                                   report observed native token usage offline
   autodev stop [--cancel | --abandon] [id]
                                    pause, cancel or abandon a session and preserve results
   autodev clean [--apply] [id]    inspect or remove safely integrated worktrees
@@ -153,6 +155,8 @@ func dispatch(args []string) error {
 			return err
 		}
 		return inspect(dir, s)
+	case "usage":
+		return usageCommand(args[1:])
 	case "stop":
 		intent, rest := "pause", args[1:]
 		if len(rest) > 0 {
