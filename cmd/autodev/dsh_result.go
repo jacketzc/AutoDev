@@ -35,6 +35,7 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	result.Issue = "review format repair did not complete"
 	if stopping() {
 		result.Stopped = true
+		result.Issue = "review format repair stopped"
 		return
 	}
 	c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
@@ -63,6 +64,10 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	err = runManagedProcess(dir, path, s, repair, ".format-repair", runner, files, control, stopping, &correction)
 	result.FormatRepairExit = &correction.Exit
 	result.Stopped = correction.Stopped
+	if correction.Stopped {
+		result.Issue = "review format repair stopped"
+		return
+	}
 	if err != nil {
 		result.Issue = err.Error()
 		return
@@ -72,7 +77,7 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 		result.Issue = err.Error()
 		return
 	}
-	if correction.Exit != 0 || correction.Stopped || same != id {
+	if correction.Exit != 0 || same != id {
 		return
 	}
 	current, err := head(r.Tree)

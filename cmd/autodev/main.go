@@ -428,8 +428,8 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	}
 	control := proxyProcess{Token: newID(), Owner: owner}
 	controlPath := filepath.Join(dir, "proxy.json")
-	if s.Agent == dshAgent && !recoverMode {
-		s, err = recoverDSHBinding(dir, s)
+	if s.Agent == dshAgent {
+		s, err = recoverDSHBinding(dir, s, recoverMode)
 		if err != nil {
 			return err
 		}

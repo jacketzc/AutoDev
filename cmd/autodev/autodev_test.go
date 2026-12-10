@@ -237,17 +237,23 @@ func TestRecoverDurableDSHBinding(t *testing.T) {
 	if err := writeJSON(filepath.Join(control, "binding.json"), binding); err != nil {
 		t.Fatal(err)
 	}
-	got, err := recoverDSHBinding(dir, state)
+	got, err := recoverDSHBinding(dir, state, true)
 	if err != nil || got.Proxy != id {
 		t.Fatalf("durable binding recovery: %+v, %v", got, err)
 	}
 	if err := writeJSON(proxyPath, proxyProcess{Token: "new-attempt"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recoverDSHBinding(dir, state); err == nil {
+	if _, err := recoverDSHBinding(dir, state, false); err == nil {
 		t.Fatal("stale binding adopted for empty state")
 	}
-	if recovered, err := recoverDSHBinding(dir, got); err != nil || recovered.Proxy != id {
+	if recovered, err := recoverDSHBinding(dir, got, false); err != nil || recovered.Proxy != id {
 		t.Fatalf("failed launch discarded exact saved binding: %+v, %v", recovered, err)
+	}
+	if err := atomicFile(proxyPath, []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	if recovered, err := recoverDSHBinding(dir, got, false); err != nil || recovered.Proxy != id {
+		t.Fatalf("unreadable controller discarded exact saved binding: %+v, %v", recovered, err)
 	}
 }
