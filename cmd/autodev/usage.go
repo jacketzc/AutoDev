@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -467,6 +468,29 @@ func readUsageRun(dir *os.File, id string) (usageRunMetadata, error) {
 }
 
 var errUsageStartConflict = errors.New("conflicting native stdout startup IDs")
+var errUsageTornTail = errors.New("incomplete non-startup stdout event")
+
+// An interrupted writer can leave a trailing fragment. Recover only from a
+// fragment whose native event type is already known to carry no startup ID.
+func tornUsageTail(line []byte) bool {
+	var syntax *json.SyntaxError
+	var raw json.RawMessage
+	if !errors.As(json.Unmarshal(line, &raw), &syntax) || syntax.Offset != int64(len(line)) {
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	start, _ := decoder.Token()
+	key, _ := decoder.Token()
+	var kind string
+	if start != json.Delim('{') || key != "type" || decoder.Decode(&kind) != nil {
+		return false
+	}
+	switch kind {
+	case "turn.started", "turn.completed", "turn.failed", "item.started", "item.updated", "item.completed", "error":
+		return true
+	}
+	return false
+}
 
 func readUsageStart(dir *os.File) (string, error) {
 	f, err := openUsagePath(dir, "stdout", false)
@@ -485,25 +509,34 @@ func readUsageStart(dir *os.File) (string, error) {
 	if err == io.EOF && len(line) == 0 {
 		return "", nil
 	}
-	var started codexEvent
-	if err != nil || json.Unmarshal(line, &started) != nil || started.Type != "thread.started" || !threadID.MatchString(started.Thread) {
+	fields, parseErr := dshJSONObject(line)
+	id := dshJSONString(fields["thread_id"])
+	if err != nil || parseErr != nil || dshJSONString(fields["type"]) != "thread.started" || !threadID.MatchString(id) {
 		return "", os.ErrInvalid
 	}
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
+	var unterminated bool
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		unterminated = atEOF && bytes.IndexByte(data, '\n') < 0
+		return bufio.ScanLines(data, atEOF)
+	})
 	for scanner.Scan() {
-		var event codexEvent
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+		fields, err := dshJSONObject(scanner.Bytes())
+		if err != nil {
+			if unterminated && tornUsageTail(scanner.Bytes()) {
+				return id, errUsageTornTail
+			}
 			return "", os.ErrInvalid
 		}
-		if event.Type == "thread.started" && !strings.EqualFold(event.Thread, started.Thread) {
+		if dshJSONString(fields["type"]) == "thread.started" && !strings.EqualFold(dshJSONString(fields["thread_id"]), id) {
 			return "", errUsageStartConflict
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return "", err
 	}
-	return started.Thread, nil
+	return id, nil
 }
 
 func runUsageThread(dir *os.File, resume string) (string, string) {
@@ -517,6 +550,9 @@ func runUsageThread(dir *os.File, resume string) (string, string) {
 	}
 	if started, err := readUsageStart(dir); err == nil {
 		candidates = append(candidates, started)
+	} else if errors.Is(err, errUsageTornTail) {
+		candidates = append(candidates, started)
+		issues = append(issues, "Native stdout ends with an incomplete non-startup event. Valid startup binding retained.")
 	} else if errors.Is(err, errUsageStartConflict) {
 		issues = append(issues, "Native stdout startup IDs conflict. This source is excluded from usage attribution.")
 	} else if !errors.Is(err, os.ErrNotExist) {

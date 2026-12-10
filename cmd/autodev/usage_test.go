@@ -232,6 +232,10 @@ func TestUsageRunFiles(t *testing.T) {
 		{name: "conflicting starts with empty result binding", result: `{"Thread":""}`, stdout: conflictingStdout, issue: true},
 		{name: "independent result with conflicting stdout", result: validResult, stdout: conflictingStdout, issue: true, bound: true},
 		{name: "independent resume with conflicting stdout", resume: id, stdout: conflictingStdout, issue: true, bound: true},
+		{name: "torn final ordinary event", stdout: validStdout + `{"type":"item.completed","item":`, issue: true, bound: true},
+		{name: "torn final startup", stdout: validStdout + `{"type":"thread.started","thread_id":`, issue: true},
+		{name: "duplicate ID in subsequent startup", stdout: validStdout + fmt.Sprintf("{\"type\":\"thread.started\",\"thread_id\":%q,\"thread_id\":%q}\n", "51111111-1111-4111-a111-111111111111", id), issue: true},
+		{name: "oversized subsequent event", stdout: validStdout + strings.Repeat(" ", 16*1024*1024) + "\n", issue: true},
 		{name: "partially decoded result", result: fmt.Sprintf(`{"Thread":%q,"Thread":17}`, id), issue: true},
 		{name: "partially decoded stdout", stdout: strings.Replace(validStdout, "}\n", ",\"type\":17}\n", 1), issue: true},
 		{name: "valid resume with malformed evidence", result: "{", stdout: "{", resume: id, issue: true, bound: true},
@@ -269,7 +273,7 @@ func TestUsageRunFiles(t *testing.T) {
 			}
 			defer root.Close()
 			got, issue := runUsageThread(root, tc.resume)
-			if (got == id) != tc.bound || (issue != "") != tc.issue {
+			if (tc.bound && got != id) || (!tc.bound && got != "") || (issue != "") != tc.issue {
 				t.Fatalf("unexpected binding %q, issue %q", got, issue)
 			}
 			if tc.stdout == conflictingStdout && !strings.Contains(issue, "startup IDs conflict") {
