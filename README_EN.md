@@ -15,6 +15,14 @@ AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing c
 
 Download **v0.2.0 Pre-release** and read the release notes on GitHub. [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 
+## Core goals
+
+- **Deliver working software sooner.** Shorten the time it takes to ship correct, usable software.
+- **Reduce manual intervention.** Develop, review, revise, and verify changes autonomously wherever possible.
+- **Protect software quality.** Keep the review and verification needed to prevent defects as delivery speeds up.
+- **Use fewer resources.** Reduce unnecessary token usage, computation, and waiting.
+- **Provide useful observability.** Keep the state, logs, and verification evidence needed to diagnose problems. Collect metrics only when they serve a clear purpose.
+
 ## Core features
 
 - **Native agent sessions** preserve each backend's authentication, sandboxing, and approvals. Codex remains the default. Resume the same session by ID.
