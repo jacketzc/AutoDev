@@ -143,6 +143,10 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     interrupted=cli("agent","status",incomplete,session=third)["execution"]
     assert interrupted["Status"]=="interrupted" and "cause unknown" in interrupted["Issue"]
     assert interrupted["Recovery"]==missing["Recovery"] and "Result" not in interrupted
+    listed=next(state for state in cli("agent","status",session=third) if state["ID"]==incomplete)
+    assert listed=={key:value for key,value in interrupted.items() if key!="Recovery"}
+    assert cli("agent","result",incomplete,session=third)["execution"]==interrupted
+    assert cli("agent","wait","--any",incomplete,session=third)==interrupted
     retry=cli("agent","resume",incomplete,"--effort","high","--prompt","RECOVERED_HOLD",session=third)["id"]
     try:
         duplicate=invoke("agent","resume",incomplete,"--prompt","duplicate",session=third,ok=False)

@@ -189,7 +189,7 @@ func statuses(dir, backend string, ids, roles []string, resultOnly bool) error {
 			continue
 		}
 		if hasRole(r, roles) {
-			state, err := agentStatus(dir, backend, r)
+			state, err := runStatus(dir, r)
 			if err != nil {
 				return err
 			}

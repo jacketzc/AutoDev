@@ -256,8 +256,9 @@ func TestDSHHeadlessCommand(t *testing.T) {
 		t.Fatalf("invalid Reviewer permissions: %v", err)
 	}
 	profile, err = os.ReadFile(reviewer.Args[3])
-	if err != nil || strings.Contains(string(profile), "\n    model:") || strings.Contains(string(profile), "\n    reasoningEffort:") {
-		t.Fatalf("reviewer should inherit native model and effort: %v", err)
+	if err != nil || !strings.Contains(string(profile), `model: "deepseek-v4-flash"`) ||
+		strings.Contains(string(profile), "\n    reasoningEffort:") {
+		t.Fatalf("expected the AutoDev DSH profile default model and native default effort: %v", err)
 	}
 	cmd, err = dshHeadlessCommand(dir, reviewer)
 	if err != nil {

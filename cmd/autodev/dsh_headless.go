@@ -21,6 +21,7 @@ import (
 var dshHeadlessAssets embed.FS
 
 const dshHeadlessVersion = "0.2.2-rc.5"
+const dshProfileDefaultModel = "deepseek-v4-flash"
 
 type dshHeadlessPolicy struct {
 	Packages, NodeDir, Mode, Tree, Scratch, Home string
@@ -189,11 +190,14 @@ func prepareDSHHeadless(dir string, r Run, executable, credentials string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	config := fmt.Sprintf("\n- id: credentials\n  disabled: false\n  config:\n    path: %s\n    watch: false\n"+
-		"- id: agent-default-model\n  config:\n    provider: deepseek-account\n", dshYAMLString(credentials))
-	if r.Model != "" {
-		config += "    model: " + dshYAMLString(r.Model) + "\n"
+	model := r.Model
+	if model == "" {
+		// The native patch replaces this plugin's config, which requires a model.
+		model = dshProfileDefaultModel
 	}
+	config := fmt.Sprintf("\n- id: credentials\n  disabled: false\n  config:\n    path: %s\n    watch: false\n"+
+		"- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: %s\n",
+		dshYAMLString(credentials), dshYAMLString(model))
 	if r.Effort != "" {
 		config += "    reasoningEffort: " + dshYAMLString(r.Effort) + "\n"
 	}
