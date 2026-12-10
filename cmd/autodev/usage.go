@@ -74,13 +74,6 @@ func (c tokenCounts) add(b tokenCounts) tokenCounts {
 		addTokens(c.Output, b.Output), addTokens(c.Reasoning, b.Reasoning), addTokens(c.Total, b.Total)}
 }
 
-func lessTokenCount(a, b *uint64) bool { return a != nil && b != nil && *a < *b }
-
-func (c tokenCounts) lessThan(b tokenCounts) bool {
-	return lessTokenCount(c.Input, b.Input) || lessTokenCount(c.Output, b.Output) ||
-		lessTokenCount(c.Cached, b.Cached) || lessTokenCount(c.Reasoning, b.Reasoning)
-}
-
 type usageSettings struct {
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
@@ -231,32 +224,54 @@ func sessionUsage(dir string, s Session) usageReport {
 			report.Limits = append(report.Limits, "A Proxy thread binding is missing or invalid.")
 		}
 	}
-	runs, err := os.ReadDir(filepath.Join(dir, "runs"))
+	session, err := openUsageRoot(dir)
+	var runs *os.File
+	if err == nil {
+		defer session.Close()
+		runs, err = openUsagePath(session, "runs", true)
+	}
+	var entries []string
+	if err == nil {
+		defer runs.Close()
+		entries, err = runs.Readdirnames(-1)
+		sort.Strings(entries)
+	}
 	if err != nil {
 		report.Limits = append(report.Limits, "Run metadata directory is unavailable.")
 	}
-	for _, entry := range runs {
-		id := entry.Name()
-		if !entry.IsDir() || !identifier.MatchString(id) {
+	for _, id := range entries {
+		if !identifier.MatchString(id) {
 			continue
 		}
-		r, err := loadRun(dir, id)
+		run, err := openUsagePath(runs, id, true)
 		if err != nil {
 			report.Runs = append(report.Runs, usageRun{ID: id, Issue: "Run metadata is unavailable."})
 			continue
 		}
+		r, err := readUsageRun(run, id)
+		if err != nil {
+			run.Close()
+			report.Runs = append(report.Runs, usageRun{ID: id, Issue: "Run metadata is unavailable."})
+			continue
+		}
 		if r.Role != "worker" && r.Role != "reviewer" {
+			run.Close()
 			continue
 		}
 		ru := usageRun{ID: id, Role: r.Role, Requested: settings(r.Model, r.Effort)}
 		if identifier.MatchString(r.Task) {
 			ru.Task = r.Task
-		} else if r.Task == "" && r.Role == "reviewer" && r.From != "" {
-			if worker, err := loadRun(dir, r.From); err == nil && worker.Role == "worker" && identifier.MatchString(worker.Task) {
-				ru.Task = worker.Task
+		} else if r.Task == "" && r.Role == "reviewer" && identifier.MatchString(r.From) {
+			if from, err := openUsagePath(runs, r.From, true); err == nil {
+				worker, err := readUsageRun(from, r.From)
+				from.Close()
+				if err == nil && worker.Role == "worker" && identifier.MatchString(worker.Task) {
+					ru.Task = worker.Task
+				}
 			}
 		}
-		ru.Thread, ru.Issue = runUsageThread(runDir(dir, id), r.Resume)
+		ru.Thread, ru.Issue = runUsageThread(run, r.Resume)
+		run.Close()
 		if ru.Thread != "" {
 			tree := integration(dir)
 			if ru.Task != "" {
@@ -281,7 +296,7 @@ func sessionUsage(dir string, s Session) usageReport {
 			home = filepath.Join(userHome, ".codex")
 		}
 	}
-	root, err := os.Open(home)
+	root, err := openUsageRoot(home)
 	if err == nil {
 		defer root.Close()
 	}
@@ -322,40 +337,134 @@ func sessionUsage(dir string, s Session) usageReport {
 	return report
 }
 
-func runUsageThread(dir, resume string) (string, string) {
-	var result struct{ Thread string }
-	_ = readJSON(filepath.Join(dir, "result.json"), &result)
-	var started codexEvent
-	// Verified native exec streams start with thread.started, even on resume.
-	if f, err := os.Open(filepath.Join(dir, "stdout")); err == nil {
-		line, err := bufio.NewReader(f).ReadSlice('\n')
-		if err == nil {
-			_ = json.Unmarshal(line, &started)
-		}
-		f.Close()
+const usageOpenFlags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+
+func openUsageRoot(path string) (*os.File, error) {
+	fd, err := unix.Open(path, usageOpenFlags|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
 	}
-	if started.Type != "thread.started" {
-		started.Thread = ""
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// Descend from an already opened directory, with no symlinks in any component.
+// openat is available on all supported Linux versions.
+func openUsagePath(root *os.File, path string, directory bool) (*os.File, error) {
+	parts := strings.Split(path, string(filepath.Separator))
+	parent := root
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			if parent != root {
+				parent.Close()
+			}
+			return nil, os.ErrInvalid
+		}
+		flags := usageOpenFlags
+		if directory || i < len(parts)-1 {
+			flags |= unix.O_DIRECTORY
+		}
+		fd, err := unix.Openat(int(parent.Fd()), part, flags, 0)
+		if parent != root {
+			parent.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		parent = os.NewFile(uintptr(fd), part)
+	}
+	if !directory {
+		info, err := parent.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			parent.Close()
+			return nil, os.ErrInvalid
+		}
+	}
+	return parent, nil
+}
+
+func readUsageJSON(dir *os.File, name string, out any) error {
+	const limit = 1 << 20
+	f, err := openUsagePath(dir, name, false)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > limit {
+		return os.ErrInvalid
+	}
+	return json.Unmarshal(data, out)
+}
+
+type usageRunMetadata struct {
+	ID, Role, Task, Tree, Resume, From, Model, Effort string
+	Started                                           time.Time
+}
+
+func readUsageRun(dir *os.File, id string) (usageRunMetadata, error) {
+	var r usageRunMetadata
+	err := readUsageJSON(dir, "run.json", &r)
+	if err == nil && r.ID != id {
+		err = os.ErrInvalid
+	}
+	return r, err
+}
+
+func readUsageStart(dir *os.File) (string, error) {
+	f, err := openUsagePath(dir, "stdout", false)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	// Native exec starts with thread.started. Read only the bounded first record.
+	line, err := bufio.NewReaderSize(f, 4096).ReadSlice('\n')
+	if err == io.EOF && len(line) == 0 {
+		return "", nil
+	}
+	var started codexEvent
+	if err != nil || json.Unmarshal(line, &started) != nil || started.Type != "thread.started" || started.Thread == "" {
+		return "", os.ErrInvalid
+	}
+	return started.Thread, nil
+}
+
+func runUsageThread(dir *os.File, resume string) (string, string) {
+	var result *struct{ Thread string }
+	candidates := []string{resume}
+	var issues []string
+	if err := readUsageJSON(dir, "result.json", &result); err == nil && result != nil {
+		candidates = append(candidates, result.Thread)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		issues = append(issues, "Native result binding is unreadable or malformed.")
+	}
+	if started, err := readUsageStart(dir); err == nil {
+		candidates = append(candidates, started)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		issues = append(issues, "Native stdout binding is unreadable or malformed.")
 	}
 	var id string
-	for _, candidate := range []string{resume, result.Thread, started.Thread} {
+	for _, candidate := range candidates {
 		if candidate == "" {
 			continue
 		}
 		if !threadID.MatchString(candidate) || id != "" && !strings.EqualFold(id, candidate) {
-			return "", "Native thread bindings conflict or are invalid."
+			issues = append(issues, "Native thread bindings conflict or are invalid.")
+			return "", strings.Join(issues, " ")
 		}
 		id = strings.ToLower(candidate)
 	}
 	if id == "" {
-		return "", "Native thread binding is unavailable."
+		issues = append(issues, "Native thread binding is unavailable.")
 	}
-	return id, ""
+	return id, strings.Join(issues, " ")
 }
 
 // UUIDv7 carries the creation date. Check neighboring dates for local timezone
 // differences. Older IDs use known launch dates, plus the flat archive.
-func (t *usageThread) rolloutPaths(home string) []string {
+func (t *usageThread) rolloutPaths(root *os.File) ([]string, bool) {
 	days := []time.Time{t.started}
 	if t.ID[14] == '7' {
 		if ms, err := strconv.ParseInt(strings.ReplaceAll(t.ID[:13], "-", ""), 16, 64); err == nil {
@@ -371,35 +480,32 @@ func (t *usageThread) rolloutPaths(home string) []string {
 		}
 	}
 	var paths []string
-	for dir := range dirs {
-		for _, match := range rolloutNames(filepath.Join(home, dir), t.ID) {
-			paths = append(paths, filepath.Join(dir, match))
+	var unavailable bool
+	for path := range dirs {
+		dir, err := openUsagePath(root, path, true)
+		if err == nil {
+			var entries []string
+			entries, err = dir.Readdirnames(-1)
+			dir.Close()
+			suffix := "-" + t.ID + ".jsonl"
+			for _, name := range entries {
+				if stamp, ok := strings.CutPrefix(name, "rollout-"); ok && strings.HasSuffix(stamp, suffix) {
+					if _, err := time.Parse("2006-01-02T15-04-05", strings.TrimSuffix(stamp, suffix)); err == nil {
+						paths = append(paths, filepath.Join(path, name))
+					}
+				}
+			}
 		}
+		unavailable = unavailable || err != nil && !errors.Is(err, os.ErrNotExist)
 	}
-	sort.Strings(paths)
-	return paths
-}
-
-func rolloutNames(dir, id string) []string {
-	entries, _ := os.ReadDir(dir)
-	var names []string
-	for _, e := range entries {
-		name := e.Name()
-		const prefix = "rollout-"
-		suffix := "-" + id + ".jsonl"
-		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) || !e.Type().IsRegular() {
-			continue
-		}
-		stamp := strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
-		if _, err := time.Parse("2006-01-02T15-04-05", stamp); err == nil {
-			names = append(names, name)
-		}
-	}
-	return names
+	return paths, unavailable
 }
 
 func (t *usageThread) readRollout(root *os.File) {
-	paths := t.rolloutPaths(root.Name())
+	paths, unavailable := t.rolloutPaths(root)
+	if unavailable {
+		t.Issues = append(t.Issues, "A scoped native rollout directory is unreadable.")
+	}
 	switch len(paths) {
 	case 0:
 		t.Issues = append(t.Issues, "Matching native rollout is unavailable in the scoped lookup.")
@@ -409,21 +515,82 @@ func (t *usageThread) readRollout(root *os.File) {
 		t.Issues = append(t.Issues, "Multiple native rollouts may overlap. Usage excluded.")
 		return
 	}
-	fd, err := unix.Openat2(int(root.Fd()), paths[0], &unix.OpenHow{
-		Flags: unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
-	})
+	f, err := openUsagePath(root, paths[0], false)
 	if err != nil {
 		t.Issues = append(t.Issues, "Matching native rollout is unreadable.")
 		return
 	}
-	f := os.NewFile(uintptr(fd), paths[0])
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
 		t.Issues = append(t.Issues, "Matching native rollout is unreadable.")
 		return
 	}
 	t.scanRollout(io.LimitReader(f, info.Size()), paths[0])
+}
+
+// Codex 0.174.0 records response usage before its token-count event.
+// Compaction responses have an immediately following compacted record and
+// appear in thread_token_usage while the token-count events omit them.
+type codexResponseUsage struct {
+	seen                      map[string]bool
+	total, omitted, last      tokenCounts
+	line, compaction          int
+	found, confirmed, invalid bool
+}
+
+func (c tokenCounts) sameFull(b tokenCounts) bool {
+	return c.Input != nil && b.Input != nil && *c.Input == *b.Input &&
+		c.Cached != nil && b.Cached != nil && *c.Cached == *b.Cached &&
+		c.Output != nil && b.Output != nil && *c.Output == *b.Output &&
+		c.Reasoning != nil && b.Reasoning != nil && *c.Reasoning == *b.Reasoning
+}
+
+func (r *codexResponseUsage) record(payload json.RawMessage, thread string, line int) {
+	r.found = true
+	if r.invalid {
+		return
+	}
+	var native struct {
+		Thread   string      `json:"thread_id"`
+		Turn     string      `json:"turn_id"`
+		Root     string      `json:"root_turn_id"`
+		Response string      `json:"response_id"`
+		Usage    tokenCounts `json:"usage"`
+		Total    tokenCounts `json:"thread_token_usage"`
+	}
+	if json.Unmarshal(payload, &native) != nil || !strings.EqualFold(native.Thread, thread) ||
+		!threadID.MatchString(native.Turn) || native.Root != native.Turn || native.Response == "" ||
+		len(native.Response) > 128 || r.seen[native.Response] || !native.Usage.validate() || !native.Total.validate() {
+		r.invalid = true
+		return
+	}
+	sum := r.total.add(native.Usage)
+	if sum.Total == nil || !sum.sameFull(native.Total) {
+		r.invalid = true
+		return
+	}
+	r.seen[native.Response] = true
+	r.total, r.last, r.line = sum, native.Usage, line
+}
+
+func (r *codexResponseUsage) compact(line int) {
+	if !r.invalid && r.line == line-1 {
+		r.compaction = line
+		r.omitted = r.omitted.add(r.last)
+	}
+}
+
+func (r *codexResponseUsage) corroborate(primary tokenCounts) {
+	if r.invalid {
+		return
+	}
+	if r.total.Total == nil {
+		r.invalid = *primary.Total != 0
+		return
+	}
+	r.invalid = !r.omitted.add(primary).sameFull(r.total)
+	r.confirmed = !r.invalid
 }
 
 func (t *usageThread) scanRollout(in io.Reader, path string) {
@@ -437,6 +604,7 @@ func (t *usageThread) scanRollout(in io.Reader, path string) {
 	var meta struct {
 		ID, Cwd                string
 		Source                 string
+		Version                string `json:"cli_version"`
 		ForkedFromID           string `json:"forked_from_id"`
 		ForkedFromThreadID     string `json:"forked_from_thread_id"`
 		ParentThreadID         string `json:"parent_thread_id"`
@@ -459,10 +627,13 @@ func (t *usageThread) scanRollout(in io.Reader, path string) {
 		return
 	}
 
-	var last, pending tokenCounts
-	var pendingLine int
+	var last tokenCounts
+	responses := codexResponseUsage{
+		seen:    make(map[string]bool),
+		invalid: meta.Version != "0.174.0",
+	}
 	var maxCached, maxReasoning uint64
-	var open, incomplete, malformed, invalid, divergent, reset bool
+	var open, incomplete, malformed, invalid, reset bool
 	seen := map[usageSettings]bool{}
 scan:
 	for line := 2; scanner.Scan(); line++ {
@@ -473,21 +644,9 @@ scan:
 		}
 		switch record.Type {
 		case "token_usage_record":
-			var native struct {
-				Thread string      `json:"thread_id"`
-				Turn   string      `json:"turn_id"`
-				Root   string      `json:"root_turn_id"`
-				Total  tokenCounts `json:"thread_token_usage"`
-			}
-			if json.Unmarshal(record.Payload, &native) != nil || !strings.EqualFold(native.Thread, t.ID) ||
-				!threadID.MatchString(native.Turn) || native.Root != native.Turn || !native.Total.validate() {
-				divergent = true
-				continue
-			}
-			if native.Total.lessThan(pending) || native.Total.lessThan(last) {
-				divergent = true
-			}
-			pending, pendingLine = native.Total, line
+			responses.record(record.Payload, t.ID, line)
+		case "compacted":
+			responses.compact(line)
 		case "turn_context":
 			var context usageSettings
 			if json.Unmarshal(record.Payload, &context) == nil {
@@ -526,12 +685,6 @@ scan:
 					invalid = true
 					continue
 				}
-				// These sources overlap. Only use the secondary counter for
-				// a trailing snapshot when earlier comparisons agree.
-				if pending.Total != nil {
-					divergent = divergent || pending.lessThan(c) || c.lessThan(pending)
-					pending = tokenCounts{}
-				}
 				if last.Total != nil && (*c.Input < *last.Input || *c.Output < *last.Output ||
 					c.Cached != nil && *c.Cached < maxCached || c.Reasoning != nil && *c.Reasoning < maxReasoning) {
 					reset = true
@@ -543,18 +696,21 @@ scan:
 				if c.Reasoning != nil {
 					maxReasoning = *c.Reasoning
 				}
+				responses.corroborate(c)
 				last, t.Line = c, line
 			}
 		}
 	}
-	switch {
-	case reset:
+	if reset {
 		t.Issues = append(t.Issues, "Cumulative counters decreased. Usage after the decrease is excluded.")
-	case !divergent && pending.Total != nil:
-		last, t.Line = pending, pendingLine
 	}
-	if divergent {
-		t.Issues = append(t.Issues, "Native counters have differing coverage. Only token-count events are included.")
+	if responses.found {
+		if responses.confirmed && !responses.invalid && responses.compaction < t.Line &&
+			!reset && !malformed && !invalid && scanner.Err() == nil {
+			last, t.Line = responses.total, responses.line
+		} else {
+			t.Issues = append(t.Issues, "Native response counters are uncorroborated or incomplete. Only token-count events are included.")
+		}
 	}
 	t.Observed = last.usage()
 	if malformed || scanner.Err() != nil {
