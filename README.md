@@ -2,7 +2,7 @@
 
 简体中文 · [English](README_EN.md)
 
-**Local multi-agent development with Codex.**
+**Local multi-agent development with Codex and DeepSeek Harness.**
 
 ![Platform: Linux amd64](https://img.shields.io/badge/platform-Linux_amd64-blue)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -11,13 +11,13 @@
 [![Release v0.1.0 Pre-release](https://img.shields.io/badge/release-v0.1.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
-AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个 Codex 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
+AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个原生 Agent 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
 
 已发布 **v0.1.0 Pre-release**。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 
 ## 核心功能
 
-- **原生 Codex 会话**。沿用登录状态、沙盒、审批及 Hook 信任，退出后按会话 ID 恢复。
+- **原生 Agent 会话**。默认使用 Codex，可选择 DeepSeek Harness。沿用所选后端的原生登录、沙盒和审批，退出后按会话 ID 恢复。
 - **按依赖关系协调开发**。Proxy 可直接处理简单任务，也可让 Worker 在独立 Git 工作树中并行开发。
 - **独立审查与有上限的返工**。只读 Reviewer 审查指定提交，Proxy 按任务累计返工轮次，并可在某项任务暂停后继续处理无关工作。
 - **本地候选与人工验收**。使用项目自己的命令启动 CLI、Web 或桌面候选，通过同一会话反馈。
@@ -32,7 +32,7 @@ AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `aut
 
 ### 安装预发布二进制
 
-从 [GitHub Releases](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0) 下载 `autodev-linux-amd64.tar.gz` 和 `SHA256SUMS` 到同一目录，然后运行：
+从 [GitHub Releases](https://github.com/jacketzc/AutoDev/releases) 下载与所需版本对应的 `autodev-linux-amd64.tar.gz` 和 `SHA256SUMS` 到同一目录，然后运行：
 
 ```bash
 sha256sum -c SHA256SUMS &&
@@ -56,7 +56,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-在源码目录运行 `scripts/package-linux-amd64.sh v0.1.0` 可构建 Linux amd64 归档。 [打包脚本](scripts/package-linux-amd64.sh)
+在源码目录运行 `scripts/package-linux-amd64.sh v0.2.0` 可构建 Linux amd64 归档。 [打包脚本](scripts/package-linux-amd64.sh)
 
 ### 在目标项目中使用
 
@@ -65,11 +65,21 @@ cd /path/to/your/project
 autodev
 ```
 
-在 Codex 终端中描述目标，也可以请 Proxy 读取已有的 Markdown 任务书。
+在所选 Agent 的原生终端中描述目标，也可以请 Proxy 读取已有的 Markdown 任务书。
 
 > 为当前项目增加搜索功能，遵循项目开发规范。安排开发、审查和测试，然后启动候选版本供我验收。
 
-正常退出时，AutoDev 会显示带会话 ID 的恢复命令。也可以在目标项目中执行 `autodev status` 查找会话，再用 `autodev resume [id]` 恢复。
+AutoDev 在终端退出后显示带会话 ID 的恢复命令。也可以在目标项目中执行 `autodev status` 查找会话，再用 `autodev resume [id]` 恢复。
+
+### DeepSeek Harness
+
+```sh
+autodev --agent deepseek /path/to/project
+```
+
+使用已登录的 DSH `0.2.2-rc.5`、`@deepseek-harness-tui/dsh-tui@0.20.2` 及 Node.js 24。Linux x86-64 上的 Headless 角色还需要 Landlock、libseccomp 和 `/usr/bin/python3`。Agent 由新会话的 `--agent` 或 `default_agent` 确定；恢复时沿用已记录的后端。
+
+DSH TUI 使用 `autodev_managed` 和原生审批，Worker 与 Reviewer 使用官方 `dsh headless`。可信用户配置可通过 `[agents.deepseek]` 设置 `executable`、`tui_modules` 和原生登录库的 `credentials` 路径。默认查找启动器旁的 `node_modules` 和 `~/.dsh/.credentials.yaml`。将受管状态和 Git 元数据放在 `/tmp` 之外。DSH 的自动审批、视觉审查、桌面自动化、MCP 和子 Agent 尚未启用。 [配置示例](config.example.toml) · [使用与实现](docs/BEHAVIOR.md)
 
 ## 演示
 
@@ -78,6 +88,8 @@ autodev
 在临时 Python 项目中，Proxy 协调两个独立 Worker 和两次只读审查，处理并发槽位占满后继续集成和测试。 [演示说明与复现步骤](docs/DEMO.md)
 
 ## 架构
+
+下图展示默认的 Codex 路线。DSH 复用集成工作树、Runner、Git 和验收流程。
 
 ```mermaid
 flowchart TD
@@ -130,6 +142,7 @@ flowchart TD
 | 命令 | 用途 |
 | --- | --- |
 | `autodev [path]` | 在当前或指定 Git 项目启动会话。 |
+| `autodev --agent codex\|deepseek [path]` | 新建会话并显式选择后端。 |
 | `autodev --approve-for-me [path]` | 以 Codex 原生自动审批审查器启动。 |
 | `autodev status [id]` | 查看会话列表或指定会话的详情。 |
 | `autodev resume [id]` | 恢复原 Proxy 线程。 |
@@ -144,7 +157,7 @@ flowchart TD
 
 内置默认值为 3 个并行 Worker、2 个并行 Reviewer、每个 Worker 2 个原生子 Agent、每个任务 2 轮常规返工，默认允许视觉审查并采用临时桌面授权。配置依次由内置默认值、用户文件、项目根目录的 `.autodev.toml` 和 `AUTODEV_CONFIG_FILE` 指定的文件覆盖。项目和单次调用只能收紧用户级 Worker、Reviewer 并发上限。配置及数据使用 XDG 目录，默认路径为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。 [配置示例](config.example.toml)
 
-AutoDev 沿用 Codex 的登录状态、原生沙盒、审批和 Hook 信任。Proxy 可为 Worker 和 Reviewer 指定模型及思考强度，新任务在省略参数时使用 Codex 默认值，恢复时沿用对应的先前设置。Worker 因原生权限无法提交时，Proxy 可检查后通过原生审批提交明确列出的文件。
+Codex 后端沿用 Codex 的登录状态、原生沙盒、审批和 Hook 信任。Proxy 可为 Worker 和 Reviewer 指定模型及思考强度，新任务在省略参数时使用 Codex 默认值，恢复时沿用对应的先前设置。Worker 因原生权限无法提交时，Proxy 可检查后通过原生审批提交明确列出的文件。
 
 Proxy 使用目标项目自己的命令启动本地候选。桌面自动化遵循项目要求和开发者授权，并在同一系统用户下互斥。提供给 Codex 的截图可能发送给模型服务。开发者对具体范围和版本的认可以及正式 Git 交付授权分别记录，远程操作和正式发布需要明确授权。 [使用与实现](docs/BEHAVIOR.md)
 

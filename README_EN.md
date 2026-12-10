@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · English
 
-**Local multi-agent development with Codex.**
+**Local multi-agent development with Codex and DeepSeek Harness.**
 
 ![Platform: Linux amd64](https://img.shields.io/badge/platform-Linux_amd64-blue)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -11,7 +11,7 @@
 [![Release v0.1.0 Pre-release](https://img.shields.io/badge/release-v0.1.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
-AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one Codex session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
+AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one native agent session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
 
 **v0.1.0 Pre-release** is available. [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
 
@@ -32,7 +32,7 @@ AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing c
 
 ### Install the prerelease binary
 
-Download `autodev-linux-amd64.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0) into the same directory, then run the following commands.
+Download `autodev-linux-amd64.tar.gz` and `SHA256SUMS` for the desired version from [GitHub Releases](https://github.com/jacketzc/AutoDev/releases) into the same directory, then run the following commands.
 
 ```bash
 sha256sum -c SHA256SUMS &&
@@ -56,7 +56,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-From the source directory, run `scripts/package-linux-amd64.sh v0.1.0` to build the Linux amd64 archive. [Packaging script](scripts/package-linux-amd64.sh)
+From the source directory, run `scripts/package-linux-amd64.sh v0.2.0` to build the Linux amd64 archive. [Packaging script](scripts/package-linux-amd64.sh)
 
 ### Work in a project
 
@@ -65,11 +65,21 @@ cd /path/to/your/project
 autodev
 ```
 
-Describe the goal in the Codex terminal or ask the Proxy to read an existing Markdown brief.
+Describe the goal in the native agent terminal or ask the Proxy to read an existing Markdown brief.
 
 > Add search to this project and follow its development conventions. Coordinate implementation, review, and testing, then start the candidate so I can try it.
 
-After a normal exit, AutoDev prints a resume command with the session ID. You can also run `autodev status` to find a session and `autodev resume [id]` to reopen it.
+On terminal exit, AutoDev prints a resume command with the session ID. You can also run `autodev status` to find a session and `autodev resume [id]` to reopen it.
+
+### DeepSeek Harness
+
+```sh
+autodev --agent deepseek /path/to/project
+```
+
+Codex is the default. Select a backend for a new session with `--agent` or `default_agent`. Resume keeps that session’s recorded backend. DeepSeek support uses authenticated DSH `0.2.2-rc.5`, `@deepseek-harness-tui/dsh-tui@0.20.2`, and Node.js 24. The Linux x86-64 Headless roles also require Landlock, libseccomp, and `/usr/bin/python3`.
+
+The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use the official `dsh headless` interface. Set `executable`, `tui_modules`, and the native store path `credentials` in the trusted user configuration when needed. The defaults look for `node_modules` beside the launcher and `~/.dsh/.credentials.yaml`. Keep managed state and Git metadata outside `/tmp`. Automatic approval, visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
 
 ## Demo
 
@@ -78,6 +88,8 @@ After a normal exit, AutoDev prints a resume command with the session ID. You ca
 In a disposable Python project, the Proxy coordinates two independent Workers and two read-only reviews, then integrates and tests after the shared slots become available. [Demo notes and reproduction](docs/DEMO.md)
 
 ## Architecture
+
+The diagram shows the default Codex path. DSH uses the same integration worktree, Runner, Git and acceptance flow.
 
 ```mermaid
 flowchart TD
@@ -130,6 +142,7 @@ Fix rounds count against the same logical task. When a nonzero regular limit is 
 | Command | Purpose |
 | --- | --- |
 | `autodev [path]` | Start a session in the current or specified Git project. |
+| `autodev --agent codex\|deepseek [path]` | Start a session with the selected backend. |
 | `autodev --approve-for-me [path]` | Start with Codex's native automatic approval reviewer. |
 | `autodev status [id]` | List sessions or inspect a specific session. |
 | `autodev resume [id]` | Resume the original Proxy thread. |
@@ -144,7 +157,7 @@ Fix rounds count against the same logical task. When a nonzero regular limit is 
 
 Defaults allow 3 concurrent Workers, 2 concurrent Reviewers, 2 native subagents per Worker, and 2 regular review-fix rounds per task. Visual review is enabled and desktop authorization defaults to temporary. Settings load in order from built-in defaults, the user file, the project's optional `.autodev.toml`, and the file named by `AUTODEV_CONFIG_FILE`. Project and invocation settings can only tighten the per-user Worker and Reviewer concurrency limits. Configuration and session data follow XDG, with defaults at `~/.config/autodev/config.toml` and `~/.local/share/autodev/sessions/`. [Example configuration](config.example.toml)
 
-AutoDev uses Codex's existing authentication, native sandbox, approvals, and hook trust. The Proxy can choose Worker and Reviewer models and reasoning effort. Omitted settings use Codex defaults for new runs and inherit the corresponding earlier settings on resume. If a Worker cannot commit under native permissions, the Proxy can inspect its changes and request native approval to commit explicitly listed files.
+The Codex backend uses Codex's existing authentication, native sandbox, approvals, and hook trust. The Proxy can choose Worker and Reviewer models and reasoning effort. Omitted settings use Codex defaults for new runs and inherit the corresponding earlier settings on resume. If a Worker cannot commit under native permissions, the Proxy can inspect its changes and request native approval to commit explicitly listed files.
 
 The Proxy starts local candidates using the target project's own commands. Managed desktop automation follows project requirements and developer authorization, with one managed operation at a time per OS user. Screenshots provided to Codex may be sent to the model service. Acceptance of a specific scope and version is recorded separately from formal Git delivery authority. Remote operations and formal release require explicit authorization. [Behavior and implementation (中文)](docs/BEHAVIOR.md)
 

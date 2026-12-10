@@ -209,6 +209,18 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 	if err != nil {
 		return err
 	}
+	executable, err := executableFor(s.Agent, c)
+	if err != nil {
+		return err
+	}
+	if s.Agent == dshAgent {
+		if o.image != "" {
+			return errors.New("visual review is unavailable with DeepSeek")
+		}
+		if err := protectDSHState(dir, s.Project.Common); err != nil {
+			return err
+		}
+	}
 	r := Run{ID: newID(), Role: key, Task: o.task, Started: time.Now(), Model: o.model, Effort: o.effort}
 	var prior RunStatus
 	if operation == "resume" {
@@ -228,10 +240,15 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			r.Resume = prior.Result.Thread
 		}
 		if r.Resume == "" {
-			r.Resume, _ = executionEvents(filepath.Join(runDir(dir, key), "stdout"))
+			stdout := filepath.Join(runDir(dir, key), "stdout")
+			if s.Agent == dshAgent {
+				r.Resume, _, _ = readDSHExecution(stdout, old)
+			} else {
+				r.Resume, _ = executionEvents(stdout)
+			}
 		}
 		if r.Resume == "" {
-			return errors.New("no exact Codex thread ID; start a replacement on the same logical task")
+			return errors.New("no exact native Session ID; start a replacement on the same logical task")
 		}
 		if o.model == "" {
 			r.Model = old.Model
@@ -358,8 +375,21 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			r.Prompt = "Original task:\n" + task.Prompt + "\n\nReview request:\n" + o.prompt
 		}
 	}
-	r.Prompt = agentInput(r, c)
-	r.Args = agentCommand(dir, r, c)
+	if s.Agent == dshAgent {
+		credentials, err := dshCredentials(c)
+		if err != nil {
+			return err
+		}
+		r.Prompt = dshAgentInput(r)
+		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials)
+		if err != nil {
+			return err
+		}
+	} else {
+		r.Prompt = agentInput(r, c)
+		r.Args = agentCommand(dir, r, c)
+		r.Args[0] = executable
+	}
 	bin, err := os.Executable()
 	if err != nil {
 		return err
@@ -501,7 +531,8 @@ func captureWorker(dir string, s Session, args []string) error {
 		return err
 	}
 	if len(paths) != 0 {
-		if status.Result == nil || status.Result.Head != target || status.Result.Turn != "turn.completed" {
+		if status.Result == nil || status.Result.Head != target || status.Result.Turn != "turn.completed" ||
+			(s.Agent == dshAgent && !successfulTurn(*status.Result)) {
 			return errors.New("commit handoff requires the unchanged HEAD of a completed worker turn")
 		}
 		if err := idleGit(r.Tree); err != nil {
@@ -557,7 +588,7 @@ func workerResult(dir string, s Session, r Run, state RunStatus) (string, error)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if captured == "" && state.Result != nil {
+	if captured == "" && state.Result != nil && (s.Agent == codexAgent || successfulTurn(*state.Result)) {
 		captured = state.Result.Head
 	}
 	if captured == "" || captured != current {

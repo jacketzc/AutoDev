@@ -1,0 +1,104 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const dshVersion = "0.2.2-rc.5"
+const dshTUIVersion = "0.20.2"
+
+func validAgent(agent string) bool {
+	return agent == codexAgent || agent == dshAgent
+}
+
+func executableFor(agent string, c Config) (string, error) {
+	var name string
+	switch agent {
+	case codexAgent:
+		name = c.Agents.Codex.Executable
+	case dshAgent:
+		name = c.Agents.DeepSeek.Executable
+	default:
+		return "", fmt.Errorf("unknown agent %q (choose codex or deepseek)", agent)
+	}
+	if name == "" || (!filepath.IsAbs(name) && strings.ContainsRune(name, filepath.Separator)) {
+		return "", fmt.Errorf("%s executable must be a program name or absolute path", agent)
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("%s executable %q: %w", agent, name, err)
+	}
+	if agent == codexAgent {
+		return path, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("cannot check DeepSeek Harness version: %w", err)
+	}
+	if strings.TrimSpace(string(out)) != dshVersion {
+		return "", fmt.Errorf("incompatible DeepSeek Harness version %q, expected %s", strings.TrimSpace(string(out)), dshVersion)
+	}
+	return path, nil
+}
+
+func nativeDSHModules(executable string, c Config) (string, error) {
+	path := c.Agents.DeepSeek.TUIModules
+	if path == "" {
+		launcher, err := canonical(executable)
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(filepath.Dir(launcher), "node_modules")
+	}
+	if !filepath.IsAbs(path) {
+		return "", errors.New("agents.deepseek.tui_modules must be an absolute path")
+	}
+	path, err := canonical(path)
+	if err != nil {
+		return "", fmt.Errorf("DeepSeek TUI installation (agents.deepseek.tui_modules): %w", err)
+	}
+	for pkg, version := range map[string]string{
+		"@deepseek-ai/dsh":              dshVersion,
+		"@deepseek-harness-tui/dsh-tui": dshTUIVersion,
+	} {
+		data, err := os.ReadFile(filepath.Join(path, pkg, "package.json"))
+		if err != nil {
+			return "", fmt.Errorf("DeepSeek TUI installation: %w", err)
+		}
+		var metadata struct{ Name, Version string }
+		if json.Unmarshal(data, &metadata) != nil || metadata.Name != pkg || metadata.Version != version {
+			return "", fmt.Errorf("incompatible %s in %s, expected %s", pkg, path, version)
+		}
+	}
+	return path, nil
+}
+
+func dshCredentials(c Config) (string, error) {
+	path := c.Agents.DeepSeek.Credentials
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(home, ".dsh", ".credentials.yaml")
+	}
+	if !filepath.IsAbs(path) {
+		return "", errors.New("agents.deepseek.credentials must be an absolute path")
+	}
+	file, err := os.Stat(path)
+	if err != nil || !file.Mode().IsRegular() {
+		return "", errors.New("DeepSeek native login store is unavailable; sign in with DSH and configure its store path")
+	}
+	return canonical(path)
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -184,6 +185,25 @@ func launch(dir string, r Run, env []string, guards ...*os.File) error {
 	cmd.Stderr = log
 	cmd.Env = env
 	cmd.ExtraFiles = files
+	if s, err := loadSession(dir); err != nil {
+		return err
+	} else if s.Agent == dshAgent {
+		nonce := newID() + newID()
+		entry := filepath.Join(path, "runner-entry")
+		if err := atomicFile(entry, []byte(hashKey(nonce))); err != nil {
+			return err
+		}
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		_, writeErr := io.WriteString(writer, nonce)
+		if err := errors.Join(writeErr, writer.Close()); err != nil {
+			return err
+		}
+		cmd.Stdin = reader
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		writeJSON(filepath.Join(path, "result.json"), Result{Exit: -1, Error: err.Error(), Finished: time.Now()})
@@ -303,6 +323,20 @@ func runProcess(dir, id string, nfiles int) error {
 		return err
 	}
 	path := runDir(dir, id)
+	if s.Agent == dshAgent {
+		entry := filepath.Join(path, "runner-entry")
+		digest, err := os.ReadFile(entry)
+		if err != nil {
+			return errors.New("DeepSeek Runner requires an original launch receipt")
+		}
+		nonce, err := io.ReadAll(io.LimitReader(os.Stdin, 49))
+		if err != nil || len(nonce) != 48 || hashKey(string(nonce)) != string(digest) {
+			return errors.New("invalid DeepSeek Runner launch receipt")
+		}
+		if err := os.Remove(entry); err != nil {
+			return err
+		}
+	}
 	result := Result{Exit: -1}
 	defer func() {
 		result.Finished = time.Now()
@@ -350,24 +384,82 @@ func runProcess(dir, id string, nfiles int) error {
 	if err := verifyTree(s.Project, r.Tree); err != nil {
 		return fail(err)
 	}
-	stdout, err := os.OpenFile(filepath.Join(path, "stdout"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
-	if err != nil {
+	if err := runManagedProcess(dir, path, s, r, "", p, files, control, stopping, &result); err != nil {
 		return fail(err)
 	}
-	defer stdout.Close()
-	stderr, err := os.OpenFile(filepath.Join(path, "stderr"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if r.Role == "worker" || r.Role == "reviewer" {
+		if s.Agent == codexAgent {
+			result.Thread, result.Turn = executionEvents(filepath.Join(path, "stdout"))
+		}
+		result.Head, err = head(r.Tree)
+		if err != nil {
+			result.Issue = err.Error()
+			return nil
+		}
+		result.Dirty, err = dirty(r.Tree)
+		if err != nil {
+			result.Issue = err.Error()
+			return nil
+		}
+		if r.Role == "worker" && result.Head != r.Base && ancestor(r.Tree, r.Base, result.Head) {
+			if err := retain(r.Tree, s.ID, r.ID, result.Head); err != nil {
+				result.Issue = "could not create result reference: " + err.Error()
+			}
+		}
+		if s.Agent == dshAgent {
+			readDSHResult(dir, s, r, p, files, control, stopping, &result)
+		} else if r.Role == "reviewer" {
+			switch {
+			case result.Head != r.Head || result.Dirty:
+				result.Issue = "reviewed tree changed during execution"
+			case !successfulTurn(result):
+				result.Issue = "review execution did not complete"
+			default:
+				result.Review, err = readReview(filepath.Join(path, "message"))
+				if err != nil {
+					result.Issue = "review output unavailable: " + err.Error()
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func runManagedProcess(dir, path string, s Session, r Run, suffix string, p process, files []*os.File,
+	control <-chan os.Signal, stopping func() bool, result *Result) error {
+	stdout, err := os.OpenFile(filepath.Join(path, "stdout"+suffix), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
-		return fail(err)
+		return err
+	}
+	defer stdout.Close()
+	stderr, err := os.OpenFile(filepath.Join(path, "stderr"+suffix), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
 	}
 	defer stderr.Close()
 	cmd := exec.Command(r.Args[0], r.Args[1:]...)
+	if s.Agent == dshAgent && (r.Role == "worker" || r.Role == "reviewer") {
+		cmd, err = dshHeadlessCommand(dir, r)
+		if err != nil {
+			return err
+		}
+	}
 	cmd.Dir, cmd.Stdout, cmd.Stderr = r.Tree, stdout, stderr
 	cmd.ExtraFiles = files
-	if r.Role == "worker" || r.Role == "reviewer" {
+	if s.Agent == codexAgent && (r.Role == "worker" || r.Role == "reviewer") {
 		cmd.Stdin = strings.NewReader(r.Prompt)
 	}
+	select {
+	case <-control:
+		result.Stopped = true
+	default:
+	}
+	if result.Stopped || stopping() {
+		result.Stopped = true
+		return nil
+	}
 	if err = cmd.Start(); err != nil {
-		return fail(err)
+		return err
 	}
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
@@ -418,38 +510,11 @@ func runProcess(dir, id string, nfiles int) error {
 			}
 		}
 	}
-	if r.Role == "worker" || r.Role == "reviewer" {
-		result.Thread, result.Turn = executionEvents(filepath.Join(path, "stdout"))
-		result.Head, err = head(r.Tree)
-		if err != nil {
-			result.Issue = err.Error()
-			return nil
-		}
-		result.Dirty, err = dirty(r.Tree)
-		if err != nil {
-			result.Issue = err.Error()
-			return nil
-		}
-		if r.Role == "worker" && result.Head != r.Base && ancestor(r.Tree, r.Base, result.Head) {
-			if err := retain(r.Tree, s.ID, r.ID, result.Head); err != nil {
-				result.Issue = "could not create result reference: " + err.Error()
-			}
-		}
-		if r.Role == "reviewer" {
-			switch {
-			case result.Head != r.Head || result.Dirty:
-				result.Issue = "reviewed tree changed during execution"
-			case result.Exit != 0 || result.Turn != "turn.completed" || result.Thread == "" || result.Stopped:
-				result.Issue = "review execution did not complete"
-			default:
-				result.Review, err = readReview(filepath.Join(path, "message"))
-				if err != nil {
-					result.Issue = "review output unavailable: " + err.Error()
-				}
-			}
-		}
-	}
 	return nil
+}
+
+func successfulTurn(result Result) bool {
+	return result.Exit == 0 && result.Thread != "" && result.Turn == "turn.completed" && !result.Stopped
 }
 
 func resolveCommand(tree, command string) (string, error) {

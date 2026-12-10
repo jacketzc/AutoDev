@@ -14,8 +14,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const usage = `AutoDev v0.1.0
-  autodev [path]                  start a native Codex session in a Git project
+const usage = `AutoDev v` + version + `
+  autodev [--agent codex|deepseek] [path]
+                                   start a native agent session in a Git project
   autodev resume [id]             resume the exact Proxy thread
   autodev resume --recover [id]   open a replacement thread using retained context
   autodev relocate ID PATH        reconnect a moved Git repository
@@ -75,13 +76,32 @@ func main() {
 
 func dispatch(args []string) error {
 	if len(args) == 0 {
-		return startSession(".")
+		return startSession(".", "")
 	}
 	if args[0] == "--approve-for-me" {
 		if err := os.Setenv("AUTODEV_NATIVE_AUTO_REVIEW", "1"); err != nil {
 			return err
 		}
 		return dispatch(args[1:])
+	}
+	if args[0] == "--agent" || strings.HasPrefix(args[0], "--agent=") {
+		f := flags("start")
+		agent := f.String("agent", "", "")
+		if err := f.Parse(args); err != nil {
+			return err
+		}
+		if !validAgent(*agent) {
+			return fmt.Errorf("unknown agent %q (choose codex or deepseek)", *agent)
+		}
+		path := "."
+		switch f.NArg() {
+		case 0:
+		case 1:
+			path = f.Arg(0)
+		default:
+			return errors.New("usage: autodev --agent NAME [PATH]")
+		}
+		return startSession(path, *agent)
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -90,6 +110,8 @@ func dispatch(args []string) error {
 		fmt.Println("autodev v" + version)
 	case "tools":
 		fmt.Println(toolHelp)
+	case "_dsh":
+		return dispatchDSH(args[1:])
 	case "_run":
 		if len(args) != 4 {
 			return errors.New("invalid runner arguments")
@@ -157,25 +179,33 @@ func dispatch(args []string) error {
 		if err != nil {
 			return err
 		}
-		switch args[0] {
-		case "agent":
-			return agents(dir, s, args[1:])
-		case "git":
-			return integrateCommand(dir, s, args[1:])
-		case "preview":
-			return previews(dir, s, args[1:])
-		case "desktop":
-			return desktop(dir, s, args[1:])
-		case "session":
-			return sessionCommand(dir, s, args[1:])
+		if s.Agent == dshAgent {
+			return errors.New("DeepSeek managed operations require the native autodev_managed tool")
 		}
+		return managedCommand(dir, s, args)
 	default:
 		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
 			return errors.New("see autodev --help")
 		}
-		return startSession(args[0])
+		return startSession(args[0], "")
 	}
 	return nil
+}
+
+func managedCommand(dir string, s Session, args []string) error {
+	switch args[0] {
+	case "agent":
+		return agents(dir, s, args[1:])
+	case "git":
+		return integrateCommand(dir, s, args[1:])
+	case "preview":
+		return previews(dir, s, args[1:])
+	case "session":
+		return sessionCommand(dir, s, args[1:])
+	case "desktop":
+		return desktop(dir, s, args[1:])
+	}
+	return errors.New("unsupported managed command")
 }
 
 func presence(args []string, key string) (bool, []string) {
@@ -207,19 +237,42 @@ func configCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	fmt.Printf("default_agent = %q\n", c.DefaultAgent)
 	fmt.Printf("max_workers = %d\nmax_reviewers = %d\nmax_subagents_per_worker = %d\nmax_review_retries = %d\nallow_visual_review = %t\ndesktop_control = %q\n", c.Workers, c.Reviewers, c.Subagents, c.Retries, c.Visual, c.Desktop)
 	return nil
 }
 
-func startSession(path string) error {
+func startSession(path, selected string) error {
 	project, err := projectAt(path)
 	if err != nil {
 		return err
 	}
-	if _, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE")); err != nil {
+	c, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	if err != nil {
 		return err
 	}
-	s := Session{Version: 1, ID: newID(), Project: project, Created: time.Now()}
+	if selected == "" {
+		selected = c.DefaultAgent
+	}
+	executable, err := executableFor(selected, c)
+	if err != nil {
+		return err
+	}
+	if selected == dshAgent {
+		if _, err := nativeDSHModules(executable, c); err != nil {
+			return err
+		}
+		if _, err := dshCredentials(c); err != nil {
+			return err
+		}
+	}
+	if selected == dshAgent && os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
+		return errors.New("--approve-for-me is only supported for Codex")
+	}
+	s := Session{Version: 2, Agent: selected, ID: newID(), Project: project, Created: time.Now()}
+	if err := os.MkdirAll(storage(), 0700); err != nil {
+		return err
+	}
 	dir := filepath.Join(storage(), s.ID)
 	for _, sub := range []string{"trees", "runs", "tasks", "notes"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
@@ -349,6 +402,18 @@ func proxy(dir string, s Session, recoverMode bool) error {
 		return fmt.Errorf("cannot launch Proxy: %w", err)
 	}
 	defer lease.Close()
+	s, err = loadSession(dir)
+	if err != nil {
+		return err
+	}
+	c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	if err != nil {
+		return err
+	}
+	executable, err := executableFor(s.Agent, c)
+	if err != nil {
+		return err
+	}
 	tree := integration(dir)
 	if err := verifyTree(s.Project, tree); err != nil {
 		return err
@@ -363,37 +428,19 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	}
 	control := proxyProcess{Token: newID(), Owner: owner}
 	controlPath := filepath.Join(dir, "proxy.json")
+	if s.Agent == dshAgent {
+		s, err = recoverDSHBinding(dir, s, recoverMode)
+		if err != nil {
+			return err
+		}
+	}
 	if err := writeJSON(controlPath, control); err != nil {
 		return err
 	}
 	defer revokeDesktop(dir, control.Token)
-	instructions := commonPrompt + "\n" + proxyPrompt
+	instructions := proxyInstructions(s.Agent)
 	if recoverMode {
 		instructions += recoveryContext(dir, s)
-	}
-	if s.Proxy == "" || recoverMode {
-		var createOverrides []string
-		if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
-			createOverrides = []string{"-c", `approvals_reviewer="auto_review"`}
-		}
-		id, err := openProxyThread(tree, s.ID, createOverrides, instructions)
-		if err != nil {
-			return err
-		}
-		if err := withState(dir, func() error {
-			current, err := loadSession(dir)
-			if err != nil {
-				return err
-			}
-			if current.Proxy != "" {
-				current.Previous = append(current.Previous, current.Proxy)
-			}
-			current.Proxy = id
-			s = current
-			return saveSession(dir, current)
-		}); err != nil {
-			return err
-		}
 	}
 	if err := withState(dir, func() error {
 		current, err := loadSession(dir)
@@ -405,6 +452,26 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	}); err != nil {
 		return err
 	}
+	if s.Agent == dshAgent {
+		if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
+			return errors.New("--approve-for-me is only supported for Codex")
+		}
+		return runDSHProxy(dir, s, c, bin, executable, instructions, control, lease, recoverMode)
+	}
+	if s.Proxy == "" || recoverMode {
+		var createOverrides []string
+		if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
+			createOverrides = []string{"-c", `approvals_reviewer="auto_review"`}
+		}
+		id, err := openProxyThread(executable, tree, s.ID, createOverrides, instructions)
+		if err != nil {
+			return err
+		}
+		s, err = recordProxyID(dir, id)
+		if err != nil {
+			return err
+		}
+	}
 	if !threadID.MatchString(s.Proxy) {
 		return errors.New("invalid saved Codex thread ID; use resume --recover")
 	}
@@ -413,7 +480,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
 		args = append([]string{args[0], "--approve-for-me"}, args[1:]...)
 	}
-	cmd := exec.Command("codex", args...)
+	cmd := exec.Command(executable, args...)
 	cmd.Dir = tree
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = roleEnv("proxy", dir, bin)
@@ -447,6 +514,23 @@ func printProxyResumeHint(id string, abnormal bool) {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "%sTo continue with AutoDev, run:%s  autodev resume %s%s", start, next, id, next)
+}
+
+func recordProxyID(dir, id string) (Session, error) {
+	var current Session
+	err := withState(dir, func() error {
+		var err error
+		current, err = loadSession(dir)
+		if err != nil || current.Proxy == id {
+			return err
+		}
+		if current.Proxy != "" {
+			current.Previous = append(current.Previous, current.Proxy)
+		}
+		current.Proxy = id
+		return saveSession(dir, current)
+	})
+	return current, err
 }
 
 func recoveryContext(dir string, s Session) string {
