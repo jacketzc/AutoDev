@@ -5,12 +5,14 @@
 - Select Codex or DeepSeek Harness when creating a session. Resume retains the selected backend and reads existing Codex sessions.
 - Use the DSH TUI for Proxy and official Headless Worker and Reviewer while keeping the existing worktree, review, repair, and integration flow.
 - Clarified when Proxy delegates substantial work and added read-only help for native DSH managed operations.
+- Preserved native Codex terminal output and displayed a clean resume command after an abnormal Codex exit.
 
 - 新建会话可选 Codex 或 DeepSeek Harness，恢复时沿用会话后端并读取旧 Codex 状态。
 - DSH Proxy 使用原生 TUI，Worker 和 Reviewer 使用官方 Headless，沿用原工作树、审查、返工与集成流程。
 - 明确复杂任务的默认委派边界，并为 DSH 受管调用提供只读帮助。
+- 保留 Codex 原生终端输出，异常退出时显示完整的恢复命令。
 
-## Unreleased / 尚未发布
+## v0.1.0 Pre-release / 预发布
 
 - Adopted the MIT license and included it in the Linux amd64 archive.
 - 采用 MIT 许可证，并随 Linux amd64 归档分发。

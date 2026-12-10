@@ -8,16 +8,16 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-[![Release v0.1.0 Pre-release](https://img.shields.io/badge/release-v0.1.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
+[![Release v0.2.0 Pre-release](https://img.shields.io/badge/release-v0.2.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one native agent session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
 
-**v0.1.0 Pre-release** is available. [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
+Download **v0.2.0 Pre-release** and read the release notes on GitHub. [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 
 ## Core features
 
-- **Native Codex sessions** preserve existing authentication, sandboxing, approvals, and hook trust. Resume the same session by ID.
+- **Native agent sessions** preserve each backend's authentication, sandboxing, and approvals. Codex remains the default. Resume the same session by ID.
 - **Development in dependency order** lets the Proxy handle simple changes directly or run Workers in parallel in separate Git worktrees.
 - **Independent review and bounded fixes** use read-only Reviewers on pinned commits. Fix limits apply per task, so independent work can continue when one task pauses.
 - **Local previews and human acceptance** use the project's own commands to launch CLI, web, or desktop candidates, with feedback in the same session.
@@ -27,7 +27,7 @@ AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing c
 ### Requirements
 
 - Linux kernel 5.3 or newer with access to pidfd and `/proc`. The prerelease package targets Linux x86-64 (amd64).
-- Git and an authenticated Codex CLI on `PATH`. The target Git repository needs at least one commit and its own build and test tooling.
+- Git on `PATH`. The target repository needs at least one commit and its own build and test tooling. For the default Codex backend, also put an authenticated Codex CLI on `PATH`. For DeepSeek, see the requirements below.
 - Go 1.23 or newer for source builds, as declared in `go.mod`. Go 1.23.12, the toolchain configured for CI, passed a local build and isolated smoke verification. Verification with live Codex used Linux x86-64, kernel 7.0.0-44-generic, Codex CLI 0.174.0, Git 2.53.0, and Go 1.27.5. Other Codex versions are unverified. [Source verification](docs/SOURCE_VERIFICATION.md) · [Live verification record](docs/VERIFICATION.md)
 
 ### Install the prerelease binary
@@ -69,7 +69,7 @@ Describe the goal in the native agent terminal or ask the Proxy to read an exist
 
 > Add search to this project and follow its development conventions. Coordinate implementation, review, and testing, then start the candidate so I can try it.
 
-On terminal exit, AutoDev prints a resume command with the session ID. You can also run `autodev status` to find a session and `autodev resume [id]` to reopen it.
+On normal terminal exit, AutoDev prints a resume command with the session ID. You can also run `autodev status` to find a session and `autodev resume [id]` to reopen it.
 
 ### DeepSeek Harness
 
@@ -79,7 +79,7 @@ autodev --agent deepseek /path/to/project
 
 Codex is the default. Select a backend for a new session with `--agent` or `default_agent`. Resume keeps that session’s recorded backend. DeepSeek support uses authenticated DSH `0.2.2-rc.5`, `@deepseek-harness-tui/dsh-tui@0.20.2`, and Node.js 24. The Linux x86-64 Headless roles also require Landlock, libseccomp, and `/usr/bin/python3`.
 
-The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use the official `dsh headless` interface. Set `executable`, `tui_modules`, and the native store path `credentials` in the trusted user configuration when needed. The defaults look for `node_modules` beside the launcher and `~/.dsh/.credentials.yaml`. Keep managed state and Git metadata outside `/tmp`. Automatic approval, visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
+The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use the official `dsh headless` interface. Set `executable`, `tui_modules`, and the native store path `credentials` in the trusted user configuration when needed. The defaults look for `node_modules` beside the launcher and `~/.dsh/.credentials.yaml`. Keep managed state and Git metadata outside `/tmp`. The AutoDev binary, DSH launcher, TUI modules, and session state directory must also be outside the native temporary directory and the integration worktree. Automatic approval, visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
 
 ## Demo
 

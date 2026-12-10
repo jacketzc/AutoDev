@@ -8,12 +8,12 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-[![Release v0.1.0 Pre-release](https://img.shields.io/badge/release-v0.1.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
+[![Release v0.2.0 Pre-release](https://img.shields.io/badge/release-v0.2.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个原生 Agent 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
 
-已发布 **v0.1.0 Pre-release**。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.1.0)
+**v0.2.0 Pre-release** 下载与更新说明见发布页。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 
 ## 核心功能
 
@@ -27,7 +27,7 @@ AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `aut
 ### 环境要求
 
 - Linux 内核 5.3 或更新版本，运行环境需允许使用 pidfd 并可读取 `/proc`。预发布包面向 Linux x86-64（amd64）。
-- Git 和已登录的 Codex CLI 均可从 `PATH` 调用。目标项目至少包含一个提交，并具备自己的构建和测试环境。
+- Git 可从 `PATH` 调用。目标项目至少包含一个提交，并具备自己的构建和测试环境。使用默认 Codex 后端时，还需让已登录的 Codex CLI 可从 `PATH` 调用。DeepSeek 的环境要求见下方章节。
 - 从源码构建需要 Go 1.23 或更新版本，按 `go.mod` 声明。CI 配置使用的 Go 1.23.12 已完成本地构建和隔离冒烟验证。真实 Codex 验证环境为 Linux x86-64、内核 7.0.0-44-generic、Codex CLI 0.174.0、Git 2.53.0 和 Go 1.27.5。其他 Codex 版本尚未验证。 [源码核对](docs/SOURCE_VERIFICATION.md) · [真实验证记录](docs/VERIFICATION.md)
 
 ### 安装预发布二进制
@@ -69,7 +69,7 @@ autodev
 
 > 为当前项目增加搜索功能，遵循项目开发规范。安排开发、审查和测试，然后启动候选版本供我验收。
 
-AutoDev 在终端退出后显示带会话 ID 的恢复命令。也可以在目标项目中执行 `autodev status` 查找会话，再用 `autodev resume [id]` 恢复。
+正常退出后，AutoDev 会显示带会话 ID 的恢复命令。也可以在目标项目中执行 `autodev status` 查找会话，再用 `autodev resume [id]` 恢复。
 
 ### DeepSeek Harness
 
@@ -79,7 +79,7 @@ autodev --agent deepseek /path/to/project
 
 使用已登录的 DSH `0.2.2-rc.5`、`@deepseek-harness-tui/dsh-tui@0.20.2` 及 Node.js 24。Linux x86-64 上的 Headless 角色还需要 Landlock、libseccomp 和 `/usr/bin/python3`。Agent 由新会话的 `--agent` 或 `default_agent` 确定；恢复时沿用已记录的后端。
 
-DSH TUI 使用 `autodev_managed` 和原生审批，Worker 与 Reviewer 使用官方 `dsh headless`。可信用户配置可通过 `[agents.deepseek]` 设置 `executable`、`tui_modules` 和原生登录库的 `credentials` 路径。默认查找启动器旁的 `node_modules` 和 `~/.dsh/.credentials.yaml`。将受管状态和 Git 元数据放在 `/tmp` 之外。DSH 的自动审批、视觉审查、桌面自动化、MCP 和子 Agent 尚未启用。 [配置示例](config.example.toml) · [使用与实现](docs/BEHAVIOR.md)
+DSH TUI 使用 `autodev_managed` 和原生审批，Worker 与 Reviewer 使用官方 `dsh headless`。可信用户配置可通过 `[agents.deepseek]` 设置 `executable`、`tui_modules` 和原生登录库的 `credentials` 路径。默认查找启动器旁的 `node_modules` 和 `~/.dsh/.credentials.yaml`。将受管状态和 Git 元数据放在 `/tmp` 之外。AutoDev 二进制、DSH 启动器、TUI 模块及会话状态目录还须位于原生临时目录和集成工作树之外。DSH 的自动审批、视觉审查、桌面自动化、MCP 和子 Agent 尚未启用。 [配置示例](config.example.toml) · [使用与实现](docs/BEHAVIOR.md)
 
 ## 演示
 
