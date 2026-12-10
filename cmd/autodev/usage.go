@@ -473,23 +473,58 @@ var errUsageTornTail = errors.New("incomplete non-startup stdout event")
 // An interrupted writer can leave a trailing fragment. Recover only from a
 // fragment whose native event type is already known to carry no startup ID.
 func tornUsageTail(line []byte) bool {
-	var syntax *json.SyntaxError
-	var raw json.RawMessage
-	if !errors.As(json.Unmarshal(line, &raw), &syntax) || syntax.Offset != int64(len(line)) {
-		return false
-	}
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	start, _ := decoder.Token()
-	key, _ := decoder.Token()
-	var kind string
-	if start != json.Delim('{') || key != "type" || decoder.Decode(&kind) != nil {
+	if start != json.Delim('{') {
 		return false
 	}
-	switch kind {
-	case "turn.started", "turn.completed", "turn.failed", "item.started", "item.updated", "item.completed", "error":
-		return true
+	seen := map[string]bool{}
+	ordinary := false
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return false
+		}
+		key = strings.ToLower(key)
+		if seen[key] || key == "thread_id" {
+			return false
+		}
+		seen[key] = true
+		if key == "type" {
+			var kind string
+			if decoder.Decode(&kind) != nil {
+				return false
+			}
+			switch kind {
+			case "turn.started", "turn.completed", "turn.failed", "item.started", "item.updated", "item.completed", "error":
+				ordinary = true
+			}
+			continue
+		}
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return ordinary && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+		}
 	}
 	return false
+}
+
+func usageEvent(line []byte) (event codexEvent, err error) {
+	fields, err := dshJSONObject(line)
+	if err != nil {
+		return event, err
+	}
+	for key := range fields {
+		folded := strings.ToLower(key)
+		if key != folded && (folded == "type" || folded == "thread_id") {
+			return event, os.ErrInvalid
+		}
+	}
+	if err := json.Unmarshal(line, &event); err != nil || event.Type == "" {
+		return event, os.ErrInvalid
+	}
+	return event, nil
 }
 
 func readUsageStart(dir *os.File) (string, error) {
@@ -509,9 +544,9 @@ func readUsageStart(dir *os.File) (string, error) {
 	if err == io.EOF && len(line) == 0 {
 		return "", nil
 	}
-	fields, parseErr := dshJSONObject(line)
-	id := dshJSONString(fields["thread_id"])
-	if err != nil || parseErr != nil || dshJSONString(fields["type"]) != "thread.started" || !threadID.MatchString(id) {
+	started, parseErr := usageEvent(line)
+	id := started.Thread
+	if err != nil || parseErr != nil || started.Type != "thread.started" || !threadID.MatchString(id) {
 		return "", os.ErrInvalid
 	}
 	scanner := bufio.NewScanner(reader)
@@ -522,14 +557,14 @@ func readUsageStart(dir *os.File) (string, error) {
 		return bufio.ScanLines(data, atEOF)
 	})
 	for scanner.Scan() {
-		fields, err := dshJSONObject(scanner.Bytes())
+		event, err := usageEvent(scanner.Bytes())
 		if err != nil {
 			if unterminated && tornUsageTail(scanner.Bytes()) {
 				return id, errUsageTornTail
 			}
 			return "", os.ErrInvalid
 		}
-		if dshJSONString(fields["type"]) == "thread.started" && !strings.EqualFold(dshJSONString(fields["thread_id"]), id) {
+		if event.Type == "thread.started" && !strings.EqualFold(event.Thread, id) {
 			return "", errUsageStartConflict
 		}
 	}
