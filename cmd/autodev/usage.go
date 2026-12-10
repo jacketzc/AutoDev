@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -473,6 +474,9 @@ var errUsageTornTail = errors.New("incomplete non-startup stdout event")
 // An interrupted writer can leave a trailing fragment. Recover only from a
 // fragment whose native event type is already known to carry no startup ID.
 func tornUsageTail(line []byte) bool {
+	if !utf8.Valid(line) {
+		return false
+	}
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	start, _ := decoder.Token()
 	if start != json.Delim('{') {

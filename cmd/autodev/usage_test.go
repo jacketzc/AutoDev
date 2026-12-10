@@ -234,6 +234,7 @@ func TestUsageRunFiles(t *testing.T) {
 		{name: "independent resume with conflicting stdout", resume: id, stdout: conflictingStdout, issue: true, bound: true},
 		{name: "torn final ordinary event", stdout: validStdout + `{"type":"item.completed","item":`, issue: true, bound: true},
 		{name: "torn final closing brace", stdout: validStdout + `{"type":"item.completed","item":{}`, issue: true, bound: true},
+		{name: "invalid UTF-8 in torn final event", stdout: validStdout + "{\"type\":\"item.completed\",\"item\":\"\xff\"", issue: true},
 		{name: "mis-cased torn final type", stdout: validStdout + `{"Type":"item.completed","item":`, issue: true},
 		{name: "null later identity field", stdout: validStdout + "{\"type\":\"item.completed\",\"thread_id\":null}\n", issue: true},
 		{name: "invalid final byte", stdout: validStdout + `{"type":"item.completed","item":!`, issue: true},
