@@ -137,7 +137,7 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 		{"insert": []map[string]any{{"id": "autodev-dsh-proxy", "name": plugin, "config": map[string]string{
 			"control": control, "generation": generation,
 			"toolsModule":  filepath.Join(modules, "@deepseek-ai/dsh-tools/lib/index.js"),
-			"instructions": dshProxyInstructions + "\n" + instructions,
+			"instructions": instructions,
 		}}}},
 	}
 	if credentials != "" {
@@ -234,5 +234,3 @@ func dshProxyEnvList(env map[string]string) []string {
 	}
 	return list
 }
-
-const dshProxyInstructions = `You are the AutoDev Proxy for a DeepSeek Harness session. For managed AutoDev operations call autodev_managed, passing the command and each argument separately in its args array. Use the ordinary AutoDev syntax without the executable, for example {"args":["agent","status"]}. Use this native tool for Worker and Reviewer starts, resumes, capture, integration, candidate preview and session notes. Read each result before taking the next action. Mutations ask for one-time native approval. Follow the existing scope of development authorization. Human acceptance and delivery are separate decisions. Native delegation, visual review, desktop automation and automatic approval are unavailable for this managed session. Follow the project instructions.`

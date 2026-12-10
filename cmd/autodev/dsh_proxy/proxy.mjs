@@ -15,7 +15,25 @@ const commands = {
   session: { record: true, round: true },
 }
 
+const help = `Pass each CLI argument as a separate string. Use run IDs from actual tool responses.
+Start implementation: ["agent","start","worker","--task","feature","--prompt","Implement the feature and run its tests."]
+Wait and inspect: ["agent","wait","--timeout","60s","WORKER_RUN"], then ["agent","result","WORKER_RUN"].
+If Git writes are refused, inspect the worktree and hand off explicit paths: ["agent","capture","WORKER_RUN","--commit-message","Implement feature","--","path/to/file"].
+Review the exact result: ["agent","start","reviewer","--for","WORKER_RUN","--prompt","Review the requirement and the exact change."]
+Repair and re-review: ["agent","resume","WORKER_RUN","--fix","--prompt","Fix the reported defect."] and ["agent","resume","REVIEWER_RUN","--for","CORRECTED_WORKER_RUN","--prompt","Verify the repair."]
+Integrate: ["git","integrate","--from","WORKER_RUN","--review","REVIEWER_RUN"].
+Run project checks or a preview: ["preview","start","--source","--","COMMAND","ARG"], then ["preview","status","PREVIEW_RUN"].
+Read-only help, status, wait, and result ordinarily need no approval. Native approval handles mutations, including starting Workers and Reviewers.`
+
+function helpRequest(args) {
+  return Array.isArray(args) && (
+    (args.length === 1 && (args[0] === 'help' || args[0] === '--help')) ||
+    (args.length === 3 && args[0] === 'agent' && args[1] === 'start' && args[2] === '--help')
+  )
+}
+
 function requiresApproval(args) {
+  if (helpRequest(args)) return false
   if (!Array.isArray(args) || args.length < 2 || args.length > 256 ||
       args.some(value => typeof value !== 'string' || value.includes('\0')) ||
       Buffer.byteLength(JSON.stringify(args)) > 96 * 1024 || !Object.hasOwn(commands, args[0]) ||
@@ -92,7 +110,7 @@ export async function apply(ctx, config) {
     if (binding.Generation !== generation || binding.NativeID !== bound.id || binding.Tree !== grant.Tree) {
       return 'AutoDev DSH Proxy binding has changed'
     }
-    if (requiresApproval(exec.arguments?.args) === undefined) return 'Unsupported AutoDev managed arguments'
+    if (requiresApproval(exec.arguments?.args) === undefined) return 'Unsupported AutoDev managed arguments. Call with args ["help"] for syntax.'
     return undefined
   }
 
@@ -105,7 +123,7 @@ export async function apply(ctx, config) {
 
   const definition = defineTool({
     name: toolName,
-    description: 'Run one AutoDev operation in this development session. Commands: agent start/resume/status/result/capture/wait/stop, git integrate, preview start/status/stop/restart, session record/round.',
+    description: 'Coordinate independent development and review in AutoDev. For a complete feature, new application, or complex refactor, start a Worker and review the exact result before integration. Simple low-risk edits can be done directly. Call with args ["help"] for syntax. Start a Worker with ["agent","start","worker","--task","NAME","--prompt","TASK"].',
     parameters: {
       args: { type: 'array', required: true, items: { type: 'string' }, description: 'One CLI argument per array entry, starting with the AutoDev command. Do not include an executable.' },
     },
@@ -115,6 +133,7 @@ export async function apply(ctx, config) {
       const denial = denyExecution(exec)
       if (denial) throw new Error(denial)
       if (!admitted.delete(exec)) throw new Error('Missing native pre-execute approval for AutoDev operation')
+      if (helpRequest(args)) return help
       exec.signal.throwIfAborted()
       const ticket = randomBytes(24).toString('hex')
       const nonce = randomBytes(32).toString('hex')
