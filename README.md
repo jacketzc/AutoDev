@@ -79,7 +79,7 @@ autodev --agent deepseek /path/to/project
 
 使用已登录的 DSH `0.2.2-rc.5`、`@deepseek-harness-tui/dsh-tui@0.20.2` 及 Node.js 24。Linux x86-64 上的 Headless 角色还需要 Landlock、libseccomp 和 `/usr/bin/python3`。Agent 由新会话的 `--agent` 或 `default_agent` 确定；恢复时沿用已记录的后端。
 
-DSH TUI 使用 `autodev_managed` 和原生审批，Worker 与 Reviewer 使用官方 `dsh headless`。可信用户配置可通过 `[agents.deepseek]` 设置 `executable`、`tui_modules` 和原生登录库的 `credentials` 路径。默认查找启动器旁的 `node_modules` 和 `~/.dsh/.credentials.yaml`。将受管状态和 Git 元数据放在 `/tmp` 之外。AutoDev 二进制、DSH 启动器、TUI 模块及会话状态目录还须位于原生临时目录和集成工作树之外。DSH 的自动审批、视觉审查、桌面自动化、MCP 和子 Agent 尚未启用。 [配置示例](config.example.toml) · [使用与实现](docs/BEHAVIOR.md)
+DSH TUI 使用 `autodev_managed` 和原生审批，Worker 与 Reviewer 使用官方 `dsh headless`。可信用户配置可通过 `[agents.deepseek]` 设置 `executable`、`tui_modules` 和原生登录库的 `credentials` 路径。默认查找启动器旁的 `node_modules` 和 `~/.dsh/.credentials.yaml`。AutoDev 二进制、DSH 启动器、TUI 模块及会话状态目录必须位于 `/tmp`、系统临时目录（可由 `TMPDIR` 指定）和集成工作树之外。Git 元数据也必须位于 `/tmp` 之外。DSH 的自动审批、视觉审查、桌面自动化、MCP 和子 Agent 尚未启用。 [配置示例](config.example.toml) · [使用与实现](docs/BEHAVIOR.md)
 
 ## 演示
 
