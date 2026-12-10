@@ -466,20 +466,42 @@ func readUsageRun(dir *os.File, id string) (usageRunMetadata, error) {
 	return r, err
 }
 
+var errUsageStartConflict = errors.New("conflicting native stdout startup IDs")
+
 func readUsageStart(dir *os.File) (string, error) {
 	f, err := openUsagePath(dir, "stdout", false)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	// Native exec starts with thread.started. Read only the bounded first record.
-	line, err := bufio.NewReaderSize(f, 4096).ReadSlice('\n')
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	// Inspect a fixed snapshot. Keep the first record bounded separately from
+	// later native events, which can carry substantial tool output.
+	reader := bufio.NewReaderSize(io.LimitReader(f, info.Size()), 4096)
+	line, err := reader.ReadSlice('\n')
 	if err == io.EOF && len(line) == 0 {
 		return "", nil
 	}
 	var started codexEvent
-	if err != nil || json.Unmarshal(line, &started) != nil || started.Type != "thread.started" || started.Thread == "" {
+	if err != nil || json.Unmarshal(line, &started) != nil || started.Type != "thread.started" || !threadID.MatchString(started.Thread) {
 		return "", os.ErrInvalid
+	}
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
+	for scanner.Scan() {
+		var event codexEvent
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			return "", os.ErrInvalid
+		}
+		if event.Type == "thread.started" && !strings.EqualFold(event.Thread, started.Thread) {
+			return "", errUsageStartConflict
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
 	}
 	return started.Thread, nil
 }
@@ -495,6 +517,8 @@ func runUsageThread(dir *os.File, resume string) (string, string) {
 	}
 	if started, err := readUsageStart(dir); err == nil {
 		candidates = append(candidates, started)
+	} else if errors.Is(err, errUsageStartConflict) {
+		issues = append(issues, "Native stdout startup IDs conflict. This source is excluded from usage attribution.")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		issues = append(issues, "Native stdout binding is unreadable or malformed.")
 	}

@@ -220,12 +220,18 @@ func TestUsageRunFiles(t *testing.T) {
 	const id = "41111111-1111-4111-a111-111111111111"
 	validResult := fmt.Sprintf(`{"Thread":%q}`, id)
 	validStdout := fmt.Sprintf("{\"type\":\"thread.started\",\"thread_id\":%q}\n", id)
+	conflictingStdout := validStdout + "{\"type\":\"item.completed\"}\n" +
+		strings.Replace(validStdout, id, "51111111-1111-4111-a111-111111111111", 1)
 	for _, tc := range []struct {
 		name, result, stdout, resume string
 		link, fifo, issue, bound     bool
 	}{
 		{name: "missing optional files", resume: id, bound: true},
 		{name: "valid projected records", result: validResult, stdout: validStdout, bound: true},
+		{name: "repeated same ID", stdout: validStdout + validStdout, bound: true},
+		{name: "conflicting starts with empty result binding", result: `{"Thread":""}`, stdout: conflictingStdout, issue: true},
+		{name: "independent result with conflicting stdout", result: validResult, stdout: conflictingStdout, issue: true, bound: true},
+		{name: "independent resume with conflicting stdout", resume: id, stdout: conflictingStdout, issue: true, bound: true},
 		{name: "partially decoded result", result: fmt.Sprintf(`{"Thread":%q,"Thread":17}`, id), issue: true},
 		{name: "partially decoded stdout", stdout: strings.Replace(validStdout, "}\n", ",\"type\":17}\n", 1), issue: true},
 		{name: "valid resume with malformed evidence", result: "{", stdout: "{", resume: id, issue: true, bound: true},
@@ -265,6 +271,9 @@ func TestUsageRunFiles(t *testing.T) {
 			got, issue := runUsageThread(root, tc.resume)
 			if (got == id) != tc.bound || (issue != "") != tc.issue {
 				t.Fatalf("unexpected binding %q, issue %q", got, issue)
+			}
+			if tc.stdout == conflictingStdout && !strings.Contains(issue, "startup IDs conflict") {
+				t.Fatalf("missing conflict diagnostic: %q", issue)
 			}
 		})
 	}
