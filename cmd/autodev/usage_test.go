@@ -1,16 +1,30 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func usageTestReport(t *testing.T, dir string, s Session) usageReport {
+	t.Helper()
+	session, err := openUsageRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	return sessionUsage(dir, s, session)
+}
 
 func TestSessionUsage(t *testing.T) {
 	const (
@@ -77,7 +91,7 @@ func TestSessionUsage(t *testing.T) {
 	rollout(reviewer, integration(dir), start+end, false)
 	rollout(unrelated, integration(dir), snapshot(100000, 0, 0, 0), false)
 
-	got := sessionUsage(dir, report)
+	got := usageTestReport(t, dir, report)
 	if got.Coverage != "partial" || len(got.Threads) != 4 || len(got.Runs) != 4 {
 		t.Fatalf("unexpected coverage or attribution: %+v", got)
 	}
@@ -101,13 +115,13 @@ func TestSessionUsage(t *testing.T) {
 	}
 
 	rollout(proxy, integration(dir), snapshot(200, 80, 50, 20), true)
-	duplicate := sessionUsage(dir, report)
+	duplicate := usageTestReport(t, dir, report)
 	if duplicate.Roles["proxy"].Total == nil || *duplicate.Roles["proxy"].Total != 5 || len(duplicate.Threads[1].Issues) == 0 {
 		t.Fatal("potentially overlapping native rollouts were included")
 	}
 
 	report.Agent = dshAgent
-	if dsh := sessionUsage(dir, report); dsh.Coverage != "unknown" || dsh.Observed.Total != nil ||
+	if dsh := usageTestReport(t, dir, report); dsh.Coverage != "unknown" || dsh.Observed.Total != nil ||
 		len(dsh.Threads) != 0 || len(dsh.Runs) != 0 {
 		t.Fatalf("unexpected DeepSeek usage: %+v", dsh)
 	}
@@ -166,13 +180,14 @@ func TestUsageNativeResponseAccounting(t *testing.T) {
 	nextResponse := native("resp_two", next, both)
 	pair := firstResponse + snapshot(first)
 	newest := native("resp_three", next, counts(40, 31, 11, 5))
+	compactedPair := pair + nextResponse + compacted + snapshot(first)
 	for _, tc := range []struct {
 		name, data string
 		want       uint64
 		line       int
 		gap        bool
 	}{
-		{"compaction omitted by token count", meta + pair + nextResponse + compacted + snapshot(first) + newest + snapshot(both), 51, 7, false},
+		{"compaction omitted by token count", meta + compactedPair + newest + snapshot(both), 51, 7, false},
 		{"verified newer response", meta + pair + nextResponse, 38, 4, false},
 		{"secondary only", meta + firstResponse, 0, 0, true},
 		{"duplicate response", meta + pair + native("resp_one", next, both) + snapshot(first), 25, 5, true},
@@ -181,6 +196,9 @@ func TestUsageNativeResponseAccounting(t *testing.T) {
 		{"arithmetic mismatch", meta + pair + native("resp_two", next, first), 25, 3, true},
 		{"missing method version", strings.Replace(meta, "0.174.0", "0.175.0", 1) + pair + nextResponse, 25, 3, true},
 		{"corrupt tail", meta + pair + nextResponse + "{", 25, 3, true},
+		{"torn tail after corroborated compaction", meta + compactedPair + "{", 38, 4, true},
+		{"torn tail after uncorroborated response", meta + compactedPair + newest + "{", 38, 4, true},
+		{"malformed token count after newer corroboration", meta + compactedPair + newest + snapshot(both) + snapshot(`{"input_tokens":"bad"}`), 51, 7, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			thread := usageThread{ID: id, tree: "/work"}
@@ -189,6 +207,9 @@ func TestUsageNativeResponseAccounting(t *testing.T) {
 			if thread.Line != tc.line || (total == nil) != (tc.line == 0) || total != nil && *total != tc.want ||
 				(len(thread.Issues) > 0) != tc.gap {
 				t.Fatalf("unexpected response accounting: %+v", thread)
+			}
+			if tc.gap && tc.want >= 38 && !strings.Contains(strings.Join(thread.Issues, " "), "Last corroborated compaction-adjusted snapshot retained") {
+				t.Fatalf("missing corroborated snapshot coverage issue: %v", thread.Issues)
 			}
 		})
 	}
@@ -267,7 +288,7 @@ func TestUsageConfinedDiscovery(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "runs")); err != nil {
 		t.Fatal(err)
 	}
-	got := sessionUsage(dir, Session{Agent: codexAgent, Proxy: id, Created: date})
+	got := usageTestReport(t, dir, Session{Agent: codexAgent, Proxy: id, Created: date})
 	if len(got.Runs) != 0 || len(got.Threads) != 1 || got.Threads[0].Source != "" || len(got.Threads[0].Issues) != 2 ||
 		!strings.Contains(strings.Join(got.Limits, " "), "Run metadata directory is unavailable") {
 		t.Fatalf("unexpected discovery: %+v", got)
@@ -290,9 +311,155 @@ func TestUsageConfinedDiscovery(t *testing.T) {
 		[]byte(fmt.Sprintf(`{"ID":"linked-file","Role":"worker","Resume":%q}`, id)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got = sessionUsage(filepath.Dir(runs), Session{Agent: codexAgent})
+	got = usageTestReport(t, filepath.Dir(runs), Session{Agent: codexAgent})
 	if len(got.Runs) != 2 || len(got.Threads) != 0 || got.Runs[0].Issue == "" || got.Runs[1].Issue == "" {
 		t.Fatalf("unexpected linked Run discovery: %+v", got)
+	}
+}
+
+func TestUsageCLISelection(t *testing.T) {
+	repo := t.TempDir()
+	dshTestGit(t, repo, "init", "-q")
+	dshTestGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "fixture")
+	project, err := projectAt(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := Session{Version: 1, ID: "fixture", Project: project}
+	for _, tc := range []struct {
+		name, primary, backup, selection, wantIssue string
+	}{
+		{name: "implicit selection", primary: "valid", selection: "implicit"},
+		{name: "ambiguous project", primary: "valid", selection: "ambiguous", wantIssue: "multiple sessions"},
+		{name: "bound session", primary: "valid", selection: "bound"},
+		{name: "symlinked primary recovers from backup", primary: "link", backup: "valid"},
+		{name: "symlinked backup rejected", backup: "link", wantIssue: "state and backup unavailable"},
+		{name: "symlinked backup flagged", primary: "valid", backup: "link"},
+		{name: "FIFO primary recovers from backup", primary: "fifo", backup: "valid"},
+		{name: "oversized primary recovers from backup", primary: "oversized", backup: "valid"},
+		{name: "malformed primary rejected", primary: "malformed", wantIssue: "state and backup unavailable"},
+		{name: "symlinked session rejected", primary: "valid", selection: "linked", wantIssue: "state and backup unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := t.TempDir()
+			t.Setenv("XDG_DATA_HOME", data)
+			t.Setenv("CODEX_HOME", t.TempDir())
+			t.Setenv("AUTODEV_ROLE", "")
+			t.Setenv("AUTODEV_SESSION", "")
+			dir := filepath.Join(storage(), legacy.ID)
+			if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.selection == "linked" {
+				target := t.TempDir()
+				if err := os.Symlink(target, dir); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, kind := range map[string]string{"state.json": tc.primary, "state.json.bak": tc.backup} {
+				path := filepath.Join(dir, name)
+				value, err := json.Marshal(legacy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch kind {
+				case "":
+					continue
+				case "fifo":
+					if err := unix.Mkfifo(path, 0600); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				case "link":
+					target := filepath.Join(t.TempDir(), name)
+					if err := os.Symlink(target, path); err != nil {
+						t.Fatal(err)
+					}
+					path = target
+				case "oversized":
+					value = append(value, bytes.Repeat([]byte(" "), 1<<20)...)
+				case "malformed":
+					value = append(value[:len(value)-1], []byte(`,"ID":17}`)...)
+				}
+				if err := os.WriteFile(path, value, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"usage", "--json"}
+			switch tc.selection {
+			case "ambiguous":
+				other := legacy
+				other.ID = "other"
+				otherDir := filepath.Join(storage(), other.ID)
+				if err := os.Mkdir(otherDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeJSON(filepath.Join(otherDir, "state.json"), other); err != nil {
+					t.Fatal(err)
+				}
+			case "implicit":
+				for id, role := range map[string]string{"mystery": "unrecognized", "missing": "", "preview": "preview", "desktop": "desktop"} {
+					run := runDir(dir, id)
+					if err := os.MkdirAll(run, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := writeJSON(filepath.Join(run, "run.json"), Run{ID: id, Role: role, Resume: "41111111-1111-4111-a111-111111111111"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "bound":
+				t.Setenv("AUTODEV_SESSION", legacy.ID)
+				t.Setenv("AUTODEV_ROLE", "proxy")
+			default:
+				args = append(args, legacy.ID)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestUsageCLIMain$", "--"}, args...)...)
+			cmd.Dir = repo
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if tc.wantIssue != "" {
+				if err == nil || !strings.Contains(stderr.String(), tc.wantIssue) {
+					t.Fatalf("expected %q, got %v and %q", tc.wantIssue, err, stderr.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("usage CLI: %v, %s", err, stderr.String())
+			}
+			var report usageReport
+			if err := json.Unmarshal(out, &report); err != nil || report.Session != legacy.ID || report.Backend != codexAgent {
+				t.Fatalf("unexpected usage JSON: %s, %v", out, err)
+			}
+			if tc.backup == "valid" && !strings.Contains(stderr.String(), "Using backup state") {
+				t.Fatalf("fallback was not reported: %s", stderr.String())
+			}
+			if tc.backup != "" && !strings.Contains(stderr.String(), "unreadable or malformed") {
+				t.Fatalf("malformed state file was not reported: %s", stderr.String())
+			}
+			if tc.selection == "implicit" {
+				if len(report.Runs) != 2 || len(report.Threads) != 0 {
+					t.Fatalf("unexpected Run attribution: %+v", report)
+				}
+				for _, run := range report.Runs {
+					if run.Role != "" || !strings.Contains(run.Issue, "role is missing or unrecognized") {
+						t.Fatalf("unexpected Run attribution: %+v", run)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUsageCLIMain(t *testing.T) {
+	if sep := slices.Index(os.Args, "--"); sep != -1 {
+		os.Args = append(os.Args[:1], os.Args[sep+1:]...)
+		main()
+		os.Exit(0) // Keep Go test status text out of CLI output.
 	}
 }
 

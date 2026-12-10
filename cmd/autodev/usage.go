@@ -144,15 +144,14 @@ func usageCommand(args []string) error {
 			return errors.New("usage is restricted to the current AutoDev session")
 		}
 	}
-	dir, s, err := chooseSession(ids, false)
+	report, err := selectUsage(ids)
 	if err != nil {
 		return err
 	}
-	report := sessionUsage(dir, s)
 	if asJSON {
 		return emit(report)
 	}
-	fmt.Printf("AutoDev session %s (%s), coverage %s\n", s.ID, s.Agent, report.Coverage)
+	fmt.Printf("AutoDev session %s (%s), coverage %s\n", report.Session, report.Backend, report.Coverage)
 	printTokenUsage("Session", report.Observed)
 	for _, role := range []string{"proxy", "worker", "reviewer"} {
 		if u, ok := report.Roles[role]; ok {
@@ -175,6 +174,59 @@ func usageCommand(args []string) error {
 	return nil
 }
 
+func selectUsage(ids []string) (usageReport, error) {
+	store := storage()
+	root, err := openUsageRoot(store)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return usageReport{}, errors.New("session storage is unreadable")
+	}
+	if root != nil {
+		defer root.Close()
+	}
+	var session *os.File
+	defer func() {
+		if session != nil {
+			session.Close()
+		}
+	}()
+	lookup := func(id string) (string, Session, error) {
+		if !identifier.MatchString(id) {
+			return "", Session{}, errors.New("invalid session ID")
+		}
+		if session != nil {
+			session.Close()
+			session = nil
+		}
+		if root != nil {
+			session, _ = openUsagePath(root, id, true)
+		}
+		if session == nil {
+			return "", Session{}, fmt.Errorf("session %s: state and backup unavailable", id)
+		}
+		s, err := loadSessionWith(id, func(name string, s *Session) error {
+			return readUsageJSON(session, name, s)
+		}, func(name string) {
+			fmt.Fprintf(os.Stderr, "Session %s: %s is unreadable or malformed.\n", id, name)
+		})
+		return filepath.Join(store, id), s, err
+	}
+	find := func() ([]Session, error) {
+		return matchingWith(lookup, func() ([]string, error) {
+			if root == nil {
+				return nil, nil
+			}
+			names, err := root.Readdirnames(-1)
+			sort.Strings(names)
+			return names, err
+		})
+	}
+	dir, s, err := chooseSessionWith(ids, false, lookup, find)
+	if err != nil {
+		return usageReport{}, err
+	}
+	return sessionUsage(dir, s, session), nil
+}
+
 func printTokenUsage(label string, u tokenUsage) {
 	format := func(n *uint64) string {
 		if n == nil {
@@ -190,7 +242,7 @@ func printTokenUsage(label string, u tokenUsage) {
 		label, format(u.Total), format(u.Input), format(u.Cached), format(u.Uncached), hit, format(u.Output), format(u.Reasoning))
 }
 
-func sessionUsage(dir string, s Session) usageReport {
+func sessionUsage(dir string, s Session, session *os.File) usageReport {
 	report := usageReport{Session: s.ID, Backend: s.Agent, Coverage: "unknown"}
 	if s.Agent != codexAgent {
 		report.Limits = []string{"Native DeepSeek token accounting is unverified."}
@@ -224,12 +276,7 @@ func sessionUsage(dir string, s Session) usageReport {
 			report.Limits = append(report.Limits, "A Proxy thread binding is missing or invalid.")
 		}
 	}
-	session, err := openUsageRoot(dir)
-	var runs *os.File
-	if err == nil {
-		defer session.Close()
-		runs, err = openUsagePath(session, "runs", true)
-	}
+	runs, err := openUsagePath(session, "runs", true)
 	var entries []string
 	if err == nil {
 		defer runs.Close()
@@ -254,8 +301,14 @@ func sessionUsage(dir string, s Session) usageReport {
 			report.Runs = append(report.Runs, usageRun{ID: id, Issue: "Run metadata is unavailable."})
 			continue
 		}
-		if r.Role != "worker" && r.Role != "reviewer" {
+		switch r.Role {
+		case "preview", "desktop":
 			run.Close()
+			continue
+		case "worker", "reviewer":
+		default:
+			run.Close()
+			report.Runs = append(report.Runs, usageRun{ID: id, Issue: "Run role is missing or unrecognized. Usage excluded."})
 			continue
 		}
 		ru := usageRun{ID: id, Role: r.Role, Requested: settings(r.Model, r.Effort)}
@@ -533,10 +586,10 @@ func (t *usageThread) readRollout(root *os.File) {
 // Compaction responses have an immediately following compacted record and
 // appear in thread_token_usage while the token-count events omit them.
 type codexResponseUsage struct {
-	seen                      map[string]bool
-	total, omitted, last      tokenCounts
-	line, compaction          int
-	found, confirmed, invalid bool
+	seen                             map[string]bool
+	total, omitted, last, checkpoint tokenCounts
+	line, compaction, checkpointLine int
+	found, confirmed, invalid        bool
 }
 
 func (c tokenCounts) sameFull(b tokenCounts) bool {
@@ -591,6 +644,9 @@ func (r *codexResponseUsage) corroborate(primary tokenCounts) {
 	}
 	r.invalid = !r.omitted.add(primary).sameFull(r.total)
 	r.confirmed = !r.invalid
+	if r.confirmed && r.compaction != 0 {
+		r.checkpoint, r.checkpointLine = r.total, r.line
+	}
 }
 
 func (t *usageThread) scanRollout(in io.Reader, path string) {
@@ -640,6 +696,7 @@ scan:
 		var record event
 		if json.Unmarshal(scanner.Bytes(), &record) != nil {
 			malformed = true
+			responses.invalid = true
 			continue
 		}
 		switch record.Type {
@@ -665,6 +722,7 @@ scan:
 			}
 			if json.Unmarshal(record.Payload, &msg) != nil {
 				invalid = true
+				responses.invalid = true
 				continue
 			}
 			switch msg.Type {
@@ -683,6 +741,7 @@ scan:
 				c := msg.Info.Total
 				if !c.validate() {
 					invalid = true
+					responses.invalid = true
 					continue
 				}
 				if last.Total != nil && (*c.Input < *last.Input || *c.Output < *last.Output ||
@@ -705,10 +764,13 @@ scan:
 		t.Issues = append(t.Issues, "Cumulative counters decreased. Usage after the decrease is excluded.")
 	}
 	if responses.found {
-		if responses.confirmed && !responses.invalid && responses.compaction < t.Line &&
-			!reset && !malformed && !invalid && scanner.Err() == nil {
+		switch {
+		case responses.confirmed && !responses.invalid && responses.compaction < t.Line && !reset && scanner.Err() == nil:
 			last, t.Line = responses.total, responses.line
-		} else {
+		case responses.checkpointLine != 0:
+			last, t.Line = responses.checkpoint, responses.checkpointLine
+			t.Issues = append(t.Issues, "Native response coverage is incomplete. Last corroborated compaction-adjusted snapshot retained.")
+		default:
 			t.Issues = append(t.Issues, "Native response counters are uncorroborated or incomplete. Only token-count events are included.")
 		}
 	}

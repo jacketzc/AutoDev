@@ -236,10 +236,20 @@ func writeJSON(path string, value any) error {
 }
 
 func loadSession(dir string) (Session, error) {
+	return loadSessionWith(filepath.Base(dir), func(name string, s *Session) error {
+		return readJSON(filepath.Join(dir, name), s)
+	}, nil)
+}
+
+func loadSessionWith(id string, read func(string, *Session) error, invalid func(string)) (Session, error) {
 	var state Session
 	for _, name := range []string{"state.json", "state.json.bak"} {
 		var s Session
-		if readJSON(filepath.Join(dir, name), &s) != nil || s.ID != filepath.Base(dir) || s.Project.Common == "" {
+		err := read(name, &s)
+		if err != nil || s.ID != id || s.Project.Common == "" {
+			if invalid != nil && !errors.Is(err, os.ErrNotExist) {
+				invalid(name)
+			}
 			continue
 		}
 		switch {
@@ -249,9 +259,12 @@ func loadSession(dir string) (Session, error) {
 		case s.Version == 2 && validAgent(s.Agent):
 		default:
 			if state.ID != "" {
+				if invalid != nil {
+					invalid(name)
+				}
 				return state, nil
 			}
-			return Session{}, fmt.Errorf("session %s: invalid state version or saved agent %q in %s", s.ID, s.Agent, name)
+			return Session{}, fmt.Errorf("session %s: invalid state version or saved agent in %s", s.ID, name)
 		}
 		if state.ID != "" {
 			if state.Agent != s.Agent {
@@ -267,7 +280,7 @@ func loadSession(dir string) (Session, error) {
 	if state.ID != "" {
 		return state, nil
 	}
-	return Session{}, fmt.Errorf("session %s: state and backup unavailable", filepath.Base(dir))
+	return Session{}, fmt.Errorf("session %s: state and backup unavailable", id)
 }
 
 func saveSession(dir string, s Session) error {
