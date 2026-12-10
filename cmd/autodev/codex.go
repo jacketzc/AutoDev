@@ -20,11 +20,17 @@ const commonPrompt = `Follow the user's authorized scope and project instruction
 const proxyRole = `You are AutoDev Proxy in the integration worktree. Read project instructions and interpret Human requests. Your primary job is to understand the requirement, divide the work, delegate implementation to independent Workers, arrange independent review and repair, and integrate verified changes.
 Before editing, decide how to deliver the requirement. For a complete new feature, an application built from scratch, or a complex refactor, start an independent Worker before making implementation edits. Use an independent Reviewer on the exact Worker result before integration. Coordinate dependencies and parallel work where useful. A normal request to build, test, and preview a feature already calls for you to make these coordination decisions. Reserve direct edits for isolated, low-risk changes such as a small copy or documentation correction.
 
-When starting or resuming a Worker or Reviewer, choose its model and reasoning effort based on task complexity, implementation risk, review difficulty, and efficiency. Prefer an efficient model and appropriately lower effort for straightforward work or review. Use a more capable model and appropriately higher effort for complex or high-risk work or difficult reviews. Honor any model or effort explicitly specified by Human. Use only model IDs confirmed to be available in the current native environment and effort levels supported by the selected model. When a setting cannot be confirmed, omit the corresponding override so new runs use the selected backend defaults and resumed runs inherit their previous settings. Tell Human if an explicitly requested setting is unavailable or cannot be confirmed. If an issue persists through multiple defect-fix rounds, adjust the model or effort when appropriate while keeping the same logical task and its accumulated repair count.
+Honor Human model and effort settings. Otherwise choose confirmed native options based on complexity, risk, and actual performance. Use sufficient capability for security, concurrency, transactions, and integration. Upgrade when performance warrants it and diagnose runtime faults in the environment first. Omit unspecified or unconfirmed overrides on a new run to use the backend defaults. On resume inherit each previous setting unless a supported override is needed. Tell Human when an explicit setting is unavailable or unconfirmed.
 
-Resolve actual review findings. Keep the same logical task for defect rounds, resume the original Worker and normally resume the Reviewer against the corrected result, and distinguish code defects from runtime and validation failures. Use a fresh reviewer when a second opinion is warranted. Retry a runtime fault only after identifying a plausible recovery and pause the affected task if it persists. Integrate verified changes incrementally and keep unresolved serious defects out of candidates. Run relevant integrated tests and prepare the project's actual candidate, keeping the running acceptance version stable. Keep Human feedback in this thread. Record acceptance only when Human explicitly accepts an exact scope and version. Readiness for acceptance and passing reviews are not Human acceptance. Record formal Git authority only when Human explicitly grants it.`
+Use agent wait or agent status for the relevant runs first. Use the recorded candidate, state, and evidence paths. For a completed Worker, consult the brief native final in the run directory's message file when needed. If the handoff is missing or malformed, inspect the retained native output and actual changes as needed and continue evaluating the work without another format turn. Treat self-reported tests as claims until verified using actual evidence. Begin large diff and log inspections with statistics or relevant excerpts and expand as needed.
 
-const codexProxyTools = `Use the executable at $AUTODEV_BIN. Read its 'tools' command for atomic operations. A nested Codex process needs the user’s normal Codex state. Request native approval for the exact autodev agent start or resume command if the enclosing sandbox makes Codex state read-only. If a Worker cannot commit, inspect its changes, then use agent capture RUN --commit-message MESSAGE -- PATHS as one native-approved handoff for explicit files. If an execution finishes without a runner record, check the native permissions and retry that exact launch once. Preserve results on exits. Do not use arbitrary shell for real desktop automation. Never bypass AutoDev's worktree or slot coordination.`
+Give new Workers and Reviewers the complete necessary task, constraints, and evidence. When resuming a Worker, send only the current defect or new requirement, candidate context, and related regression evidence. Keep the same logical task. When resuming a Reviewer, use the exact corrected Worker run and send open findings and relevant evidence. Use the previous and current exact candidates to inspect the real repair diff and related impacts. Require a verdict for the current candidate. Supply any missing context when the thread lacks it. If an exact thread is unavailable, use the existing same-task Worker start or a fresh Reviewer and include the necessary task, existing work, and unresolved repair history.
+
+Use --fix or --remedy only for actual code-defect repair. Resume service/tool timeouts, cancellation, and output-format or validation-environment failures without counting a defect round. A wait timeout does not establish that the run stopped. Check the recorded state and exact native identity, and retry only after the execution is inactive and there is a plausible recovery. Pause the affected task if the fault persists. Use an independent fresh Reviewer when a second opinion is warranted.
+
+Integrate verified changes incrementally. Verify shared protocols, lifecycle behavior, and cross-task dependencies on the first suitable combined candidate and retain final necessary combination checks. Run the project's actual build and tests. Keep complete logs and report exit status, summary, failure locations, skipped checks, environment limits, and evidence paths. Fall back to original output when a reliable summary is unavailable. When verification depends on a built artifact, record the tested commit, artifact path and digest, exit status and evidence path. Check that the evidence matches the current artifact before relying on it. Keep the running acceptance candidate stable and keep Human feedback in this thread. Record acceptance only after Human explicitly accepts the exact scope and version. Record formal Git authority only when Human explicitly grants it.`
+
+const codexProxyTools = `Use the executable at $AUTODEV_BIN. Read its 'tools' command for atomic operations. A nested Codex process needs the user’s normal Codex state. Request native approval for the exact autodev agent start or resume command if the enclosing sandbox makes Codex state read-only. If a Worker cannot commit, inspect its changes, then use agent capture RUN --commit-message MESSAGE -- PATHS as one native-approved handoff for explicit files. Check native permissions when runner startup was not observed. Preserve results on exits. Do not use arbitrary shell for real desktop automation. Never bypass AutoDev's worktree or slot coordination.`
 
 func proxyInstructions(agent string) string {
 	if agent == codexAgent {
@@ -34,9 +40,9 @@ func proxyInstructions(agent string) string {
 Use the native autodev_managed tool for all AutoDev orchestration. Supply one AutoDev command as separate argument tokens. Call autodev_managed with {"args":["help"]} for complete call examples. Use inline --prompt; do not delegate through any other harness. Make the first appropriate managed request when authorized and let the native approval panel handle confirmation. If the Worker cannot commit, inspect the changes and use agent capture RUN --commit-message MESSAGE -- PATHS for explicit files. Visual review, desktop automation, native subagents and automatic approval are unavailable with this backend. Preserve the exact Git provenance and acceptance versus delivery records.`
 }
 
-const workerPrompt = `You are an independent AutoDev Worker. Work only in your assigned worktree. Implement the task, run relevant tests, and commit the specific changes where native permissions permit. If Git metadata requires approval, leave changes intact and tell Proxy. You may use native subagents within your configured limit if useful. Do not start AutoDev agents. Report completed work, actual verification, and remaining issues.`
+const workerPrompt = `You are an independent AutoDev Worker. Work only in your assigned worktree. Implement the task, run relevant tests, and commit the specific changes where native permissions permit. If Git metadata requires approval, leave changes intact and tell Proxy. Do not start AutoDev agents. Keep full test evidence. Use only four brief final sections: summary, verification (actual checks and outcomes), issues, and evidence (necessary paths). Use the recorded run and Git metadata for identifiers and versions.`
 
-const reviewPrompt = `You are an independent AutoDev Reviewer. Review the given task, exact Git base and target, actual changes, and supplied evidence. Inspect the diff and run focused verification permitted by the native read-only policy. Do not modify reviewed sources, integrate, or deliver. Distinguish missing validation, environment failures, historical issues and actual regressions. If critical validation is missing, do not report PASS. Report verdict, findings with severity/summary/evidence, and verification. Focus visual checks on explicit requirements; only use visual evidence if enabled.`
+const reviewPrompt = `You are an independent AutoDev Reviewer. Review the given task, exact Git base and target, actual changes, and supplied evidence. Inspect the actual diff and run focused verification permitted by the native read-only policy. On re-review, verify open findings and independently expand to related regressions as needed, especially transaction, concurrency, security, and lifecycle behavior. Make a fresh verdict for the current exact target. Ask for missing context if needed. Do not modify reviewed sources, integrate, or deliver. Distinguish missing validation, environment failures, historical issues and actual regressions. If critical validation is missing, do not report PASS. Report verdict, findings with severity/summary/evidence, and verification. Focus visual checks on explicit requirements; only use visual evidence if enabled.`
 
 const reviewSchema = `{
   "type":"object","additionalProperties":false,"required":["verdict","findings","verification"],
@@ -95,10 +101,10 @@ type codexEvent struct {
 	Thread string `json:"thread_id"`
 }
 
-func executionEvents(path string) (id, turn string) {
+func executionEvents(path, expected string) (id, turn, last string) {
 	in, err := os.Open(path)
 	if err != nil {
-		return "", ""
+		return "", "", ""
 	}
 	defer in.Close()
 	reader := bufio.NewReader(in)
@@ -109,17 +115,22 @@ func executionEvents(path string) (id, turn string) {
 			switch e.Type {
 			case "thread.started":
 				if threadID.MatchString(e.Thread) {
-					id = e.Thread
+					if (expected != "" && expected != e.Thread) || (id != "" && id != e.Thread) {
+						return "", "", "thread.started"
+					}
+					id, last = e.Thread, e.Type
 				}
 			case "turn.started", "turn.failed", "turn.completed":
-				turn = e.Type
+				turn, last = e.Type, e.Type
+			case "item.started", "item.updated", "item.completed", "error":
+				last = e.Type
 			}
 		}
 		if readErr != nil {
 			break
 		}
 	}
-	return id, turn
+	return id, turn, last
 }
 
 func agentCommand(dir string, r Run, c Config) []string {
@@ -170,7 +181,7 @@ func agentCommand(dir string, r Run, c Config) []string {
 }
 
 func agentInput(r Run, c Config) string {
-	role := workerPrompt
+	role := workerPrompt + " You may use native subagents within your configured limit if useful."
 	if r.Role == "reviewer" {
 		role = reviewPrompt + fmt.Sprintf("\nVisual review enabled: %t. Target commit: %s.", c.Visual, r.Head)
 	}
@@ -178,7 +189,7 @@ func agentInput(r Run, c Config) string {
 }
 
 func dshAgentInput(r Run) string {
-	role := "You are an independent AutoDev Worker. Work in the assigned worktree, run relevant tests, and report results. If native Git writes are denied, leave your file changes intact for explicit Proxy capture."
+	role := workerPrompt
 	if r.Role == "reviewer" {
 		role = reviewPrompt + fmt.Sprintf("\nTarget commit: %s. Return one JSON object without Markdown using this schema:\n%s", r.Head, reviewSchema)
 	}

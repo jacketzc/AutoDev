@@ -53,8 +53,10 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
   desktop revoke
 Use --file FILE instead of --prompt to read an ordinary task file.
-Omitted --model and --effort use Codex defaults on start and inherit the respective previous settings on resume.
-Use agent start worker with the same --task to start a new Codex thread on that task.
+Omitted --model and --effort use backend defaults on start and inherit the respective previous settings on resume.
+Use wait or status first. Read the Worker message or detailed logs from the reported run directory as needed.
+Resume an inactive execution with its current request. Use --fix or --remedy only for actual code-defect repairs.
+Use agent start worker with the same --task and the necessary context when a new native thread is needed.
 For a review retry on the same target, omit --for. For standalone integration review use
   agent start reviewer --head COMMIT --base COMMIT --prompt TEXT [--model NAME] [--effort LEVEL]
 Use your native approval mechanism when an operation needs access outside the

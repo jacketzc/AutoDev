@@ -65,6 +65,9 @@ elif args[0] == "exec":
             subprocess.run(["git","commit","-qm","worker change"],check=True)
         out.write_text("Ran a fixture check.")
     emit({"type":"future_event"})
+    if "MISSING_TERMINAL" in prompt:
+        emit({"type":"item.completed"})
+        sys.exit(0)
     emit({"type":"turn.completed"})
 else:
     sys.exit(2)

@@ -86,13 +86,13 @@ func agents(dir string, s Session, args []string) error {
 		}
 		return startAgent(dir, s, args[0], args[1], o)
 	case "status", "result":
-		return statuses(dir, args[1:], []string{"worker", "reviewer"}, args[0] == "result")
+		return statuses(dir, s.Agent, args[1:], []string{"worker", "reviewer"}, args[0] == "result")
 	case "capture":
 		return captureWorker(dir, s, args[1:])
 	case "stop":
 		return stopSelected(dir, args[1:], []string{"worker", "reviewer"})
 	case "wait":
-		return waitAgents(dir, args[1:])
+		return waitAgents(dir, s.Agent, args[1:])
 	default:
 		return errors.New("unknown agent operation")
 	}
@@ -113,7 +113,60 @@ func selectedRun(dir, id string, roles []string) (Run, error) {
 	}
 	return r, err
 }
-func statuses(dir string, ids, roles []string, resultOnly bool) error {
+
+type nativeRecovery struct {
+	Backend   string
+	NativeID  string `json:",omitempty"`
+	LastEvent string `json:",omitempty"`
+	Logs      string
+}
+
+func inspectNativeRecovery(dir, backend string, r Run) nativeRecovery {
+	logs := runDir(dir, r.ID)
+	recovery := nativeRecovery{Backend: backend, Logs: logs}
+	stdout := filepath.Join(logs, "stdout")
+	switch backend {
+	case codexAgent:
+		recovery.NativeID, _, recovery.LastEvent = executionEvents(stdout, r.Resume)
+	case dshAgent:
+		recovery.NativeID, _, _ = scanDSHExecution(stdout, r, &recovery.LastEvent)
+		if recovery.NativeID != "" && r.Role == "reviewer" {
+			r.Resume = recovery.NativeID
+			var last string
+			scanDSHExecution(stdout+".format-repair", r, &last)
+			if last != "" {
+				recovery.LastEvent = last
+			}
+		}
+	}
+	return recovery
+}
+
+func agentStatus(dir, backend string, r Run) (RunStatus, error) {
+	state, err := runStatus(dir, r)
+	if err == nil {
+		annotateAgentRecovery(dir, backend, &state)
+	}
+	return state, err
+}
+
+func annotateAgentRecovery(dir, backend string, state *RunStatus) {
+	if active(*state) || (state.Role != "worker" && state.Role != "reviewer") {
+		return
+	}
+	result := state.Result
+	missingTerminal := result != nil && result.Turn != "turn.completed" && result.Turn != "turn.failed"
+	formatIncomplete := result != nil && result.FormatIssue != "" && result.Review == nil
+	if result == nil || missingTerminal || formatIncomplete {
+		recovery := inspectNativeRecovery(dir, backend, state.Run)
+		state.Recovery = &recovery
+	}
+	if missingTerminal && result.Error == "" && !result.Stopped {
+		state.Issue = "no validated native terminal event; cause unknown; inspect execution logs before retrying"
+	}
+}
+
+func statuses(dir, backend string, ids, roles []string, resultOnly bool) error {
 	if len(ids) > 1 || (resultOnly && len(ids) != 1) {
 		return errors.New("provide an execution ID")
 	}
@@ -122,7 +175,7 @@ func statuses(dir string, ids, roles []string, resultOnly bool) error {
 		if err != nil {
 			return err
 		}
-		state, err := runStatus(dir, r)
+		state, err := agentStatus(dir, backend, r)
 		if err != nil {
 			return err
 		}
@@ -136,7 +189,7 @@ func statuses(dir string, ids, roles []string, resultOnly bool) error {
 			continue
 		}
 		if hasRole(r, roles) {
-			state, err := runStatus(dir, r)
+			state, err := agentStatus(dir, backend, r)
 			if err != nil {
 				return err
 			}
@@ -160,7 +213,7 @@ func stopSelected(dir string, args, roles []string) error {
 	return emit(map[string]string{"stop_requested": r.ID})
 }
 
-func waitAgents(dir string, args []string) error {
+func waitAgents(dir, backend string, args []string) error {
 	f := flags("wait")
 	waitAny := f.Bool("any", false, "")
 	timeout := f.Duration("timeout", 15*time.Minute, "")
@@ -190,14 +243,19 @@ func waitAgents(dir string, args []string) error {
 				continue
 			}
 			if *waitAny {
+				annotateAgentRecovery(dir, backend, &state)
 				return emit(state)
 			}
 			states = append(states, state)
 		}
-		if len(states) == len(runs) {
-			return emit(states)
-		}
-		if time.Now().After(deadline) {
+		allDone := len(states) == len(runs)
+		if allDone || time.Now().After(deadline) {
+			for i := range states {
+				annotateAgentRecovery(dir, backend, &states[i])
+			}
+			if allDone {
+				return emit(states)
+			}
 			return emit(map[string]any{"timed_out": true, "finished": states})
 		}
 		time.Sleep(min(500*time.Millisecond, time.Until(deadline)))
@@ -236,16 +294,11 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			return errors.New("execution is still active")
 		}
 		r.Role, r.Task, r.Tree, r.Base, r.Head, r.From, r.Round = old.Role, old.Task, old.Tree, old.Base, old.Head, old.From, old.Round
-		if prior.Result != nil {
+		if prior.Result != nil && (old.Resume == "" || prior.Result.Thread == old.Resume) {
 			r.Resume = prior.Result.Thread
 		}
 		if r.Resume == "" {
-			stdout := filepath.Join(runDir(dir, key), "stdout")
-			if s.Agent == dshAgent {
-				r.Resume, _, _ = readDSHExecution(stdout, old)
-			} else {
-				r.Resume, _ = executionEvents(stdout)
-			}
+			r.Resume = inspectNativeRecovery(dir, s.Agent, old).NativeID
 		}
 		if r.Resume == "" {
 			return errors.New("no exact native Session ID; start a replacement on the same logical task")
@@ -338,8 +391,10 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			return errors.New("visual evidence must be a regular file")
 		}
 	}
+	var workerHead string
 	if r.Role == "worker" {
-		if err := prepareWorker(dir, s, &r, o); err != nil {
+		workerHead, err = prepareWorker(dir, s, &r, o)
+		if err != nil {
 			return err
 		}
 	} else {
@@ -368,25 +423,19 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		}
 	}
 
-	r.Prompt = o.prompt
-	if r.Role == "reviewer" && r.Task != "" {
-		var task Task
-		if readJSON(taskPath(dir, r.Task), &task) == nil {
-			r.Prompt = "Original task:\n" + task.Prompt + "\n\nReview request:\n" + o.prompt
-		}
+	if r.Role == "reviewer" {
+		r.Prompt = reviewerRequest(dir, r, prior.Run, o.prompt)
 	}
 	if s.Agent == dshAgent {
 		credentials, err := dshCredentials(c)
 		if err != nil {
 			return err
 		}
-		r.Prompt = dshAgentInput(r)
 		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials)
 		if err != nil {
 			return err
 		}
 	} else {
-		r.Prompt = agentInput(r, c)
 		r.Args = agentCommand(dir, r, c)
 		r.Args[0] = executable
 	}
@@ -420,9 +469,15 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			} else if r.Round == 0 {
 				r.Round = len(task.Rounds)
 			}
+			r.Prompt = workerRequest(dir, r, task, workerHead, o.prompt)
 			if err := writeJSON(path, task); err != nil {
 				return err
 			}
+		}
+		if s.Agent == dshAgent {
+			r.Prompt = dshAgentInput(r)
+		} else {
+			r.Prompt = agentInput(r, c)
 		}
 		err = launch(dir, r, roleEnv(r.Role, dir, bin), tree, slot)
 		if err != nil && (o.fix || o.remedy != "") {
@@ -438,10 +493,42 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 
 func taskPath(dir, id string) string { return filepath.Join(dir, "tasks", id+".json") }
 
-func prepareWorker(dir string, s Session, r *Run, o agentOptions) error {
+func workerRequest(dir string, r Run, task Task, current, request string) string {
+	context := fmt.Sprintf("Current worktree HEAD: %s. Defect repair round: %d. Inspect the worktree for any unfinished changes.\n", current, r.Round)
+	if r.Resume != "" {
+		context += fmt.Sprintf("Continue under the original task requirements. Original task record: %s. If it is inaccessible or context is missing, ask Proxy for the necessary details.\n", taskPath(dir, r.Task))
+	} else if task.Prompt != "" && task.Prompt != request {
+		context += "Original task:\n" + task.Prompt + "\n\n"
+	}
+	return context + "\nCurrent request:\n" + request
+}
+
+func reviewerRequest(dir string, r, previous Run, request string) string {
+	var context string
+	if r.Resume != "" {
+		context = fmt.Sprintf("Previous review base: %s. Previous review target: %s.\n", previous.Base, previous.Head)
+		if previous.Head != r.Head {
+			context += fmt.Sprintf("Inspect the actual repair diff with git diff %s %s.\n", previous.Head, r.Head)
+		}
+		if r.Task != "" {
+			context += fmt.Sprintf("Original task record: %s. If it is inaccessible or context is missing, ask Proxy for the necessary details.\n", taskPath(dir, r.Task))
+		}
+	} else if r.Task != "" {
+		var task Task
+		if readJSON(taskPath(dir, r.Task), &task) == nil {
+			context = "Original task:\n" + task.Prompt + "\n"
+		}
+	}
+	if context == "" {
+		return request
+	}
+	return context + "\nReview request:\n" + request
+}
+
+func prepareWorker(dir string, s Session, r *Run, o agentOptions) (string, error) {
 	if _, err := os.Lstat(r.Tree); errors.Is(err, os.ErrNotExist) {
 		if r.Resume != "" {
-			return errors.New("the original worktree is unavailable; use a new task based on the applicable result")
+			return "", errors.New("the original worktree is unavailable; use a new task based on the applicable result")
 		}
 		revision := o.base
 		if revision == "" {
@@ -449,40 +536,40 @@ func prepareWorker(dir string, s Session, r *Run, o agentOptions) error {
 		}
 		base, err := commit(integration(dir), revision)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err := addTree(s, r.Tree, r.Task, base); err != nil {
-			return err
+			return "", err
 		}
 		r.Base = base
-		return writeJSON(filepath.Join(dir, "tasks", r.Task+".base.json"), base)
+		return base, writeJSON(filepath.Join(dir, "tasks", r.Task+".base.json"), base)
 	} else if err != nil {
-		return err
+		return "", err
 	}
 	if err := verifyTree(s.Project, r.Tree); err != nil {
-		return err
+		return "", err
 	}
 	if o.base != "" {
-		return errors.New("existing worker worktree retains its base")
+		return "", errors.New("existing worker worktree retains its base")
 	}
 	var base string
 	if err := readJSON(filepath.Join(dir, "tasks", r.Task+".base.json"), &base); err != nil {
-		return err
+		return "", err
 	}
 	r.Base = base
 	current, err := head(r.Tree)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !ancestor(r.Tree, base, current) {
-		return errors.New("worker branch changed outside its baseline")
+		return "", errors.New("worker branch changed outside its baseline")
 	}
 	for _, n := range integrations(dir) {
 		if n.Kind == "integrated" && n.Task == r.Task && ancestor(integration(dir), n.Commit, "HEAD") {
-			return errors.New("worker was integrated; start a new increment from the current integration version")
+			return "", errors.New("worker was integrated; start a new increment from the current integration version")
 		}
 	}
-	return nil
+	return current, nil
 }
 
 func captureWorker(dir string, s Session, args []string) error {
@@ -588,7 +675,7 @@ func workerResult(dir string, s Session, r Run, state RunStatus) (string, error)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if captured == "" && state.Result != nil && (s.Agent == codexAgent || successfulTurn(*state.Result)) {
+	if captured == "" && state.Result != nil && successfulTurn(*state.Result) {
 		captured = state.Result.Head
 	}
 	if captured == "" || captured != current {

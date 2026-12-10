@@ -189,13 +189,11 @@ func prepareDSHHeadless(dir string, r Run, executable, credentials string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	model := r.Model
-	if model == "" {
-		model = "deepseek-v4-flash"
-	}
 	config := fmt.Sprintf("\n- id: credentials\n  disabled: false\n  config:\n    path: %s\n    watch: false\n"+
-		"- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: %s\n",
-		dshYAMLString(credentials), dshYAMLString(model))
+		"- id: agent-default-model\n  config:\n    provider: deepseek-account\n", dshYAMLString(credentials))
+	if r.Model != "" {
+		config += "    model: " + dshYAMLString(r.Model) + "\n"
+	}
 	if r.Effort != "" {
 		config += "    reasoningEffort: " + dshYAMLString(r.Effort) + "\n"
 	}

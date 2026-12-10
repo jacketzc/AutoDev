@@ -21,6 +21,10 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	}
 	result.Turn = "turn.completed"
 	if r.Role != "reviewer" {
+		// Match the Codex handoff path, preserving DSH's original stream for fallback.
+		if err := atomicFile(filepath.Join(path, "message"), []byte(final)); err != nil {
+			fmt.Fprintln(os.Stderr, "worker message unavailable:", err)
+		}
 		return
 	}
 	if result.Head != r.Head || result.Dirty {

@@ -21,6 +21,11 @@ func validDSHSessionID(id string) bool {
 // exit status zero and no stop request before declaring success. A validated
 // first session event can recover an interrupted execution with the same ID.
 func readDSHExecution(path string, r Run) (id, final string, err error) {
+	var last string
+	return scanDSHExecution(path, r, &last)
+}
+
+func scanDSHExecution(path string, r Run, last *string) (id, final string, err error) {
 	in, err := os.Open(path)
 	if err != nil {
 		return "", "", err
@@ -68,6 +73,7 @@ func readDSHExecution(path string, r Run) (id, final string, err error) {
 			if dshJSONString(event["sessionId"]) != id {
 				return "", "", errors.New("DSH final native session ID mismatch")
 			}
+			*last = kind
 			if len(event) != 4 {
 				return id, "", errors.New("invalid DSH final event fields")
 			}
@@ -80,6 +86,7 @@ func readDSHExecution(path string, r Run) (id, final string, err error) {
 			}
 			terminal = true
 		case "error":
+			*last = kind
 			return id, "", errors.New("DSH reported a native execution error")
 		case "status", "text", "thinking", "tool_call", "tool_result":
 			if value, exists := event["sessionId"]; exists && dshJSONString(value) != id {
@@ -89,12 +96,14 @@ func readDSHExecution(path string, r Run) (id, final string, err error) {
 				toolError, _ := dshJSONObject(event["error"])
 				switch dshJSONString(toolError["code"]) {
 				case "SANDBOX_UNAVAILABLE", "SANDBOX_PREPARATION_FAILED":
+					*last = kind
 					return id, "", errors.New("DSH tool isolation could not be enforced")
 				}
 			}
 		default:
 			return id, "", fmt.Errorf("unrecognized DSH event on line %d", lineNo)
 		}
+		*last = kind
 	}
 	if !terminal {
 		return id, "", errors.New("DSH execution has no complete final event")
