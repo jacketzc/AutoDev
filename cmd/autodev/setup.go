@@ -90,7 +90,12 @@ func (p setupPrompt) count(label string, target *int) error {
 }
 
 func runSetup(path string, input io.Reader, output io.Writer, project, explicit, selected string) (bool, error) {
-	if _, err := applyConfigOverrides(defaultConfig(), project, explicit); err != nil {
+	effective, err := applyConfigOverrides(defaultConfig(), project, explicit)
+	if err != nil {
+		return false, err
+	}
+	if selected == "" && !validAgent(effective.DefaultAgent) {
+		_, err := lookupAgentExecutable(effective.DefaultAgent, effective)
 		return false, err
 	}
 	p := setupPrompt{bufio.NewReader(input), output}
@@ -185,6 +190,9 @@ func (p setupPrompt) configure(project, explicit, selected string) (Config, bool
 		launchAgent := effective.DefaultAgent
 		if selected != "" {
 			launchAgent = selected
+		} else if !validAgent(launchAgent) {
+			_, err := lookupAgentExecutable(launchAgent, effective)
+			return c, false, err
 		}
 		defaultDependency, err := p.agentDependencies(&c, c.DefaultAgent)
 		if err != nil {
@@ -276,12 +284,15 @@ func (p setupPrompt) agentDependencies(c *Config, agent string) (dependency, pro
 	var executable string
 	for {
 		var err error
-		executable, err = executableFor(agent, *c)
+		executable, err = lookupAgentExecutable(agent, *c)
 		if err == nil && agent == dshAgent {
 			executable, err = canonical(executable)
 			if err == nil {
 				err = checkDSHProxyPaths("", executable)
 			}
+		}
+		if err == nil {
+			err = probeAgentVersion(agent, executable)
 		}
 		if err == nil {
 			break

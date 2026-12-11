@@ -20,6 +20,17 @@ func validAgent(agent string) bool {
 }
 
 func executableFor(agent string, c Config) (string, error) {
+	path, err := lookupAgentExecutable(agent, c)
+	if err == nil && agent == dshAgent {
+		err = probeAgentVersion(agent, path)
+	}
+	if err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func lookupAgentExecutable(agent string, c Config) (string, error) {
 	var name string
 	switch agent {
 	case codexAgent:
@@ -36,8 +47,13 @@ func executableFor(agent string, c Config) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s executable %q: %w", agent, name, err)
 	}
-	if agent == codexAgent {
-		return path, nil
+	return path, nil
+}
+
+func probeAgentVersion(agent, path string) error {
+	name := "Codex"
+	if agent == dshAgent {
+		name = "DeepSeek Harness"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -47,15 +63,15 @@ func executableFor(agent string, c Config) (string, error) {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			if detail := strings.TrimSpace(string(exit.Stderr)); detail != "" {
-				return "", fmt.Errorf("cannot check DeepSeek Harness version: %w: %s", err, detail)
+				return fmt.Errorf("cannot check %s version: %w: %s", name, err, detail)
 			}
 		}
-		return "", fmt.Errorf("cannot check DeepSeek Harness version: %w", err)
+		return fmt.Errorf("cannot check %s version: %w", name, err)
 	}
-	if strings.TrimSpace(string(out)) != dshVersion {
-		return "", fmt.Errorf("incompatible DeepSeek Harness version %q, expected %s", strings.TrimSpace(string(out)), dshVersion)
+	if version := strings.TrimSpace(string(out)); agent == dshAgent && version != dshVersion {
+		return fmt.Errorf("incompatible DeepSeek Harness version %q, expected %s", version, dshVersion)
 	}
-	return path, nil
+	return nil
 }
 
 func nativeDSHModules(executable string, c Config) (string, error) {

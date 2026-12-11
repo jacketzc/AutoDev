@@ -117,7 +117,7 @@ func TestSetupRejectsInvalidOverridesBeforePrompt(t *testing.T) {
 	root := t.TempDir()
 	config := filepath.Join(root, "config.toml")
 	override := filepath.Join(root, ".autodev.toml")
-	for _, content := range []string{"invalid TOML", "[agents.codex]\nexecutable = '/untrusted/path'"} {
+	for _, content := range []string{"invalid TOML", "[agents.codex]\nexecutable = '/untrusted/path'", "default_agent = 'unknown'"} {
 		if err := os.WriteFile(override, []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -179,5 +179,33 @@ func TestSetupInterruptAfterRename(t *testing.T) {
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("interrupt left unexpected files: %v, %v", entries, err)
+	}
+}
+
+func TestSetupChecksCodexLauncher(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", root)
+	if err := os.WriteFile(filepath.Join(root, "codex"), []byte("#!/usr/bin/env codex-test-missing-runtime\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	proceed, err := runSetup(filepath.Join(root, "config.toml"), strings.NewReader("\n\n2\n\n\n\n\n"), &output, "", "", "")
+	if err != nil || proceed || !strings.Contains(output.String(), "codex-test-missing-runtime") {
+		t.Fatalf("unrunnable launcher must allow save and exit: %t, %v\n%s", proceed, err, &output)
+	}
+}
+
+func TestSetupChecksDeepSeekPathBeforeExecuting(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	t.Setenv("PATH", root)
+	if err := os.WriteFile(filepath.Join(root, "dsh"), []byte("#!/bin/sh\necho executed-dsh >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	proceed, err := runSetup(filepath.Join(root, "config.toml"), strings.NewReader("2\n\n2\n\n\n\n2\n"), &output, "", "", "")
+	if err != nil || proceed || !strings.Contains(output.String(), "inside native sandbox writable root") ||
+		strings.Contains(output.String(), "executed-dsh") {
+		t.Fatalf("untrusted DSH launcher must not execute: %t, %v\n%s", proceed, err, &output)
 	}
 }
