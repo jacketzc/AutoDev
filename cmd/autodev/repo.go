@@ -19,6 +19,9 @@ func repoTree(dir, repo string) string {
 
 func (s Session) repository(repo string) (Project, error) {
 	if repo == "" {
+		if s.Project.Common == "" {
+			return Project{}, errors.New("session has no primary repository; use repo add PATH and specify --repo ID_OR_PATH")
+		}
 		return s.Project, nil
 	}
 	p, ok := s.Repos[repo]
@@ -29,6 +32,9 @@ func (s Session) repository(repo string) (Project, error) {
 }
 
 func (s Session) repoID(common string) (string, bool) {
+	if common == "" {
+		return "", false
+	}
 	if common == s.Project.Common {
 		return "", true
 	}
@@ -39,10 +45,14 @@ func (s Session) repoID(common string) (string, bool) {
 
 func (s Session) selectRepo(value string) (string, error) {
 	if value == "" && len(s.Repos) != 0 {
+		if s.Project.Common == "" {
+			return "", errors.New("specify --repo ID_OR_PATH (use repo list)")
+		}
 		return "", errors.New("specify --repo ID_OR_PATH in a multi-repository session (use repo list)")
 	}
 	if value == "" || value == "primary" {
-		return "", nil
+		_, err := s.repository("")
+		return "", err
 	}
 	if _, ok := s.Repos[value]; ok {
 		_, err := s.repository(value)
@@ -157,7 +167,10 @@ func repositories(dir string, s Session) []repoInfo {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	out := []repoInfo{repositoryInfo(dir, s, "")}
+	out := make([]repoInfo, 0, len(ids)+1)
+	if s.Project.Common != "" {
+		out = append(out, repositoryInfo(dir, s, ""))
+	}
 	for _, id := range ids {
 		out = append(out, repositoryInfo(dir, s, id))
 	}
@@ -194,7 +207,9 @@ func repoCommand(dir string, s Session, args []string) error {
 				s.Repos = make(map[string]Project)
 			}
 			s.Repos[id] = input
-			s.Version = 3
+			if s.Version < 3 {
+				s.Version = 3
+			}
 		}
 		if id != "" && (!exists || verifyIntegration(dir, s, id) != nil) {
 			// Persist the chosen baseline before Git writes. A retry uses the

@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             local["AUTODEV_SESSION"] = session
         process = subprocess.run([program,*args],cwd=cwd,env=local,text=True,capture_output=True,timeout=25)
         assert (process.returncode==0)==ok,(args,process.returncode,process.stdout,process.stderr)
-        return process.stdout.strip()
+        return (process.stdout if ok or process.stdout else process.stderr).strip()
     def git(*args,cwd=repo):
         return invoke(*args,cwd=cwd,program="git")
     def cli(*args,**kwargs):
@@ -699,6 +699,73 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert any(item["Task"] == "attached-disposable" and item["Outcome"] == "removed"
                for item in cli("forceclean", first))
     assert not disposable.exists() and (other/"asset").exists()
+
+    # A plain Proxy keeps its original directory and native binding after attachment.
+    parent = root/"plain"
+    parent.mkdir()
+    empty = parent/"empty"
+    empty.mkdir()
+    empty_id = new(empty)
+    assert cli("repo", "list", cwd=empty) == []
+    invoke("resume", cwd=empty)
+    invoke("resume", empty_id, cwd=root)
+    (parent/"user-file").write_text("keep me")
+    for name in ("alpha", "beta"):
+        source = parent/name
+        source.mkdir()
+        git("init", "-b", "main", cwd=source)
+        git("commit", "--allow-empty", "-m", "base", cwd=source)
+    plain = new(parent)
+    plain_status = cli("status", plain)
+    plain_tree = Path(plain_status["integration"])
+    assert plain_status["session"]["StartDir"] == str(parent)
+    assert plain_status["repositories"] == [] and not plain_status["git_issue"]
+    assert not (plain_tree/".git").exists()
+    assert cli("session", "record", "--kind", "requirement", "--text", "plain request", cwd=parent)
+    assert "no primary repository" in invoke("agent", "start", "worker", "--task", "missing",
+                                              "--prompt", "WORKS", cwd=parent, ok=False)
+    assert "no primary repository" in invoke("preview", "start", "--", "true", cwd=parent, ok=False)
+    assert "no primary repository" in invoke("relocate", plain, str(parent/"alpha"), ok=False)
+    assert not list((sessions/plain/"trees").iterdir())
+    alpha = cli("repo", "add", "alpha", cwd=parent)
+    assert "specify --repo" in invoke("preview", "start", "--", "true", cwd=parent, ok=False)
+    beta = cli("repo", "add", "beta", cwd=parent)
+    assert {x["ID"] for x in cli("repo", "list", cwd=parent/"beta")} == {alpha["ID"], beta["ID"]}
+    assert "no primary repository" in invoke("preview", "start", "--repo", "primary",
+                                              "--", "true", cwd=parent, ok=False)
+    result = start(plain, "plain-task", "WORKS", "--repo", alpha["ID"])
+    assert wait(plain, result)["Repo"] == alpha["ID"]
+    review = cli("agent", "start", "reviewer", "--for", result, "--prompt", "PASS", cwd=parent)["id"]
+    assert wait(plain, review)["Repo"] == alpha["ID"]
+    cli("git", "integrate", "--from", result, "--review", review, cwd=parent)
+    assert cli("clean", "--apply", plain)[0]["Outcome"] == "removed"
+    draft = start(plain, "plain-draft", "NO_COMMIT", "--repo", beta["ID"])
+    assert wait(plain, draft)["Repo"] == beta["ID"]
+    assert cli("forceclean", plain)[0]["Outcome"] == "removed"
+    assert cli("usage", "--json", cwd=parent)["session_id"] == plain
+    invoke("resume", plain, cwd=parent/"alpha")
+    assert cli("status", plain)["integration"] == str(plain_tree)
+    assert not (plain_tree/".git").exists() and (parent/"user-file").read_text() == "keep me"
+    for name in ("alpha", "beta"):
+        assert git("status", "--porcelain", cwd=parent/name) == ""
+    unborn = parent/"unborn"
+    git("init", str(unborn), cwd=parent)
+    assert "initial commit" in invoke(str(unborn), cwd=parent, ok=False)
+    corrupt = parent/"alpha"/"corrupt"
+    (corrupt/".git").mkdir(parents=True)
+    assert "could not discover" in invoke(str(corrupt), cwd=parent, ok=False)
+    unreadable = parent/"unreadable"
+    unreadable.mkdir(mode=0o000)
+    try:
+        if os.geteuid() != 0:
+            assert "permission denied" in invoke(str(unreadable), cwd=parent, ok=False).lower()
+    finally:
+        unreadable.chmod(0o700)
+    invoke(str(parent/"absent"), cwd=parent, ok=False)
+    invoke(str(parent/"user-file"), cwd=parent, ok=False)
+    no_git = subprocess.run([str(binary), str(empty)], cwd=parent, env=dict(env, PATH=str(bin_dir)),
+                            capture_output=True, text=True, timeout=25)
+    assert no_git.returncode != 0 and "executable file not found" in no_git.stderr
 
     # Corrupt a record, leave the conflicted session intact, and start again.
     (sessions/first/"state.json").write_text("{")

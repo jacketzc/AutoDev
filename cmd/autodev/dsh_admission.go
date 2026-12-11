@@ -79,7 +79,7 @@ func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions 
 	if err != nil {
 		return err
 	}
-	if err := protectDSHState(dir, s.Project.Common); err != nil {
+	if err := protectDSHProxyState(dir, s); err != nil {
 		return err
 	}
 	expected := s.Proxy
@@ -145,6 +145,13 @@ func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions 
 	}
 }
 
+func protectDSHProxyState(dir string, s Session) error {
+	if s.Project.Common == "" {
+		return protectDSHState(dir)
+	}
+	return protectDSHState(dir, s.Project.Common)
+}
+
 // DSH's Linux workspace-write policy grants the host temp directory to shell
 // tools. Managed state and Git metadata must be outside that write grant.
 func protectDSHState(paths ...string) error {
@@ -194,7 +201,7 @@ func dispatchDSH(args []string) error {
 	if err != nil || s.Agent != dshAgent {
 		return errors.New(denied)
 	}
-	if err := protectDSHState(dir, s.Project.Common); err != nil {
+	if err := protectDSHProxyState(dir, s); err != nil {
 		return err
 	}
 	var proof struct{ Ticket, Nonce string }
@@ -229,7 +236,7 @@ func dispatchDSH(args []string) error {
 		!control.Owner.alive() || !control.Child.alive() || proxyStatus(dir) != "active" {
 		return errors.New(denied)
 	}
-	if err := verifyTree(s.Project, cwd); err != nil {
+	if err := verifyProxyDir(dir, s); err != nil {
 		return err
 	}
 	switch command[0] {

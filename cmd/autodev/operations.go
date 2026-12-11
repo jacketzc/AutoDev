@@ -376,6 +376,11 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply, 
 	if err := verifyTree(project, tree); err != nil {
 		return err.Error()
 	}
+	prefix := tree + string(filepath.Separator)
+	inside := func(path string) bool { return path == tree || strings.HasPrefix(path, prefix) }
+	if inside(s.StartDir) {
+		return "worktree contains the original launch directory"
+	}
 	if force {
 		if err := idleGit(tree); err != nil {
 			return err.Error()
@@ -384,12 +389,13 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply, 
 		if err != nil {
 			return err.Error()
 		}
-		prefix := tree + string(filepath.Separator)
-		inside := func(path string) bool { return path == tree || strings.HasPrefix(path, prefix) }
 		if inside(cwd) {
 			return "worktree contains the current directory or original repository"
 		}
-		projects := []Project{s.Project}
+		var projects []Project
+		if s.Project.Common != "" {
+			projects = append(projects, s.Project)
+		}
 		for _, p := range s.Repos {
 			projects = append(projects, p)
 		}

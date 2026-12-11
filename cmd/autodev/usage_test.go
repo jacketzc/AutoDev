@@ -37,7 +37,8 @@ func TestSessionUsage(t *testing.T) {
 	dir, home := filepath.Join(t.TempDir(), "sample"), t.TempDir()
 	t.Setenv("CODEX_HOME", home)
 	created := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	report := Session{Version: 1, Agent: codexAgent, ID: "sample", Proxy: proxy, Previous: []string{oldProxy, proxy}, Created: created}
+	report := Session{Version: 1, Agent: codexAgent, ID: "sample", Proxy: proxy,
+		Project: Project{Path: home, Common: home}, Previous: []string{oldProxy, proxy}, Created: created}
 
 	write := func(path, data string) {
 		t.Helper()

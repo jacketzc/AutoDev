@@ -56,6 +56,7 @@ type Session struct {
 	Agent    string `json:",omitempty"`
 	ID       string
 	Project  Project
+	StartDir string             `json:",omitempty"`
 	Repos    map[string]Project `json:",omitempty"`
 	Proxy    string
 	Previous []string
@@ -260,7 +261,7 @@ func loadSessionWith(id string, read func(string, *Session) error, invalid func(
 	for _, name := range []string{"state.json", "state.json.bak"} {
 		var s Session
 		err := read(name, &s)
-		if err != nil || s.ID != id || s.Project.Common == "" {
+		if err != nil || s.ID != id || s.Version != 4 && s.Project.Common == "" {
 			if invalid != nil && !errors.Is(err, os.ErrNotExist) {
 				invalid(name)
 			}
@@ -272,6 +273,8 @@ func loadSessionWith(id string, read func(string, *Session) error, invalid func(
 		case s.Version == 1 && len(s.Repos) == 0 && s.Agent == codexAgent:
 		case s.Version == 2 && validAgent(s.Agent) && len(s.Repos) == 0:
 		case s.Version == 3 && validAgent(s.Agent) && len(s.Repos) != 0:
+		case s.Version == 4 && validAgent(s.Agent) && filepath.IsAbs(s.StartDir) &&
+			(s.Project == (Project{}) || s.Project.Common != ""):
 		default:
 			if state.ID != "" {
 				if invalid != nil {

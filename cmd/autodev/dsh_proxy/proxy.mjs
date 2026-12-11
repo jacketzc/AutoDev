@@ -17,7 +17,7 @@ const commands = {
 }
 
 const help = `Pass each CLI argument as a separate string. Use run IDs from actual tool responses.
-List session repositories: ["repo","list"]. Attach an authorized repository: ["repo","add","PATH"]. In multi-repository sessions, specify --repo ID_OR_PATH for a new Worker, standalone review, preview start, or --commit record when a task or run does not identify the repository. Use --repo primary for the initial repository.
+List session repositories: ["repo","list"]. Attach an authorized repository: ["repo","add","PATH"]. When the session has no initial repository or has multiple repositories, specify --repo ID_OR_PATH for a new Worker, standalone review, preview start, or --commit record when a task or run does not identify the repository. The initial repository, when present, is primary.
 Start implementation: ["agent","start","worker","--task","feature","--prompt","Implement the feature and run its tests."]
 Wait and inspect: ["agent","wait","--timeout","60s","WORKER_RUN"]. Use ["agent","status"] for active runs and latest handoffs. ResumeRun points to an earlier resumable run. Use ["agent","result","WORKER_RUN"] for full details and logs. The local CLI command autodev status SESSION_ID lists older run IDs under executions.
 If Git writes are refused, inspect the worktree and hand off explicit paths: ["agent","capture","WORKER_RUN","--commit-message","Implement feature","--","path/to/file"].

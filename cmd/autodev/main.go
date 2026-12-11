@@ -16,7 +16,7 @@ import (
 
 const usage = `AutoDev v` + version + `
   autodev [--agent codex|deepseek] [path]
-                                   start a native agent session in a Git project
+                                   start a native agent session in a directory
   autodev resume [id]             resume the exact Proxy thread
   autodev resume --recover [id]   open a replacement thread using retained context
   autodev relocate ID PATH        reconnect a moved Git repository
@@ -61,9 +61,9 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   desktop grant --scope TEXT       only after temporary Human consent, or when session mode applies
   desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
   desktop revoke
-In multi-repository sessions, specify --repo ID_OR_PATH when the task or run does not
-identify the repository for a new Worker, standalone review, preview start, or --commit record.
-Use --repo primary for the initial repository.
+When the session has no initial repository or has multiple repositories, specify
+--repo ID_OR_PATH for a new Worker, standalone review, preview start, or --commit
+record whose task or run does not identify a repository. The initial repository is primary.
 Use --file FILE instead of --prompt to read an ordinary task file.
 On start, omitted --model uses the native Codex default or the AutoDev DSH profile default (` + dshProfileDefaultModel + `).
 Omitted --effort uses the backend default on start. Resume inherits omitted settings.
@@ -275,7 +275,7 @@ func configCommand(args []string) error {
 }
 
 func startSession(path, selected string) error {
-	project, err := projectAt(path)
+	startDir, project, err := launchProject(path)
 	if err != nil {
 		return err
 	}
@@ -301,7 +301,7 @@ func startSession(path, selected string) error {
 	if selected == dshAgent && os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
 		return errors.New("--approve-for-me is only supported for Codex")
 	}
-	s := Session{Version: 2, Agent: selected, ID: newID(), Project: project, Created: time.Now()}
+	s := Session{Version: 4, Agent: selected, ID: newID(), Project: project, StartDir: startDir, Created: time.Now()}
 	if err := os.MkdirAll(storage(), 0700); err != nil {
 		return err
 	}
@@ -311,17 +311,24 @@ func startSession(path, selected string) error {
 			return err
 		}
 	}
+	if project.Common == "" {
+		if err := os.Mkdir(integration(dir), 0700); err != nil {
+			return err
+		}
+	}
 	if err := saveSession(dir, s); err != nil {
 		return err
 	}
 	if err := atomicFile(filepath.Join(dir, "review-schema.json"), []byte(reviewSchema)); err != nil {
 		return err
 	}
-	if err := addTree(project, s.ID, project.Path, integration(dir), "integration", project.Base); err != nil {
-		return err
-	}
-	if changed, err := dirty(project.Path); err == nil && changed {
-		fmt.Fprintln(os.Stderr, "Original worktree has uncommitted changes. The integration worktree starts at", project.Base)
+	if project.Common != "" {
+		if err := addTree(project, s.ID, project.Path, integration(dir), "integration", project.Base); err != nil {
+			return err
+		}
+		if changed, err := dirty(project.Path); err == nil && changed {
+			fmt.Fprintln(os.Stderr, "Original worktree has uncommitted changes. The integration worktree starts at", project.Base)
+		}
 	}
 	fmt.Fprintln(os.Stderr, "AutoDev session", s.ID, "in", integration(dir))
 	return proxy(dir, s, false)
@@ -354,7 +361,7 @@ func matching() ([]Session, error) {
 type sessionLookup func(id string) (string, Session, error)
 
 func matchingWith(lookup sessionLookup, list func() ([]string, error)) ([]Session, error) {
-	project, err := projectAt(".")
+	cwd, project, err := launchProject(".")
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +374,9 @@ func matchingWith(lookup sessionLookup, list func() ([]string, error)) ([]Sessio
 		_, s, err := lookup(id)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-		} else if _, ok := s.repoID(project.Common); ok {
+			continue
+		}
+		if _, ok := s.repoID(project.Common); ok || cwd == s.StartDir {
 			sessions = append(sessions, s)
 		}
 	}
@@ -405,7 +414,7 @@ func chooseSessionWith(args []string, interactive bool, lookup sessionLookup, fi
 		return "", Session{}, err
 	}
 	if len(sessions) == 0 {
-		return "", Session{}, errors.New("no AutoDev session for this project")
+		return "", Session{}, errors.New("no AutoDev session for this directory or repository")
 	}
 	if len(sessions) == 1 {
 		return lookup(sessions[0].ID)
@@ -442,6 +451,13 @@ func proxyStatus(dir string) string {
 	return "unknown"
 }
 
+func verifyProxyDir(dir string, s Session) error {
+	if s.Project.Common == "" {
+		return checkDirectory(integration(dir))
+	}
+	return verifyIntegration(dir, s, "")
+}
+
 func proxy(dir string, s Session, recoverMode bool) error {
 	lease, err := lock(filepath.Join(dir, "proxy.lock"), false)
 	if err != nil {
@@ -461,7 +477,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 		return err
 	}
 	tree := integration(dir)
-	if err := verifyTree(s.Project, tree); err != nil {
+	if err := verifyProxyDir(dir, s); err != nil {
 		return err
 	}
 	bin, err := os.Executable()
@@ -485,6 +501,12 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	}
 	defer revokeDesktop(dir, control.Token)
 	instructions := proxyInstructions(s.Agent)
+	if s.StartDir != "" {
+		instructions += fmt.Sprintf("\nThe user started AutoDev in %q. Resolve user-supplied relative paths against that directory and pass absolute paths to managed commands.", s.StartDir)
+	}
+	if s.Project.Common == "" {
+		instructions += "\nThe Proxy working directory is a plain session directory. Use repo add to associate authorized Git repositories and specify --repo for Git work when the task or run does not already identify the repository."
+	}
 	if recoverMode {
 		instructions += recoveryContext(dir, s)
 	}
@@ -586,7 +608,10 @@ func recoveryContext(dir string, s Session) string {
 		if (n.Kind == "requirement" || n.Kind == "acceptance" || n.Kind == "pause") && b.Len() < 12000 {
 			repo := n.Repo
 			if repo == "" {
-				repo = "primary"
+				repo = "session"
+				if s.Project.Common != "" {
+					repo = "primary"
+				}
 			}
 			fmt.Fprintf(&b, "\n%s (%s %s): %.1000s", n.Kind, repo, n.Commit, n.Text)
 		}
@@ -609,10 +634,13 @@ func inspect(dir string, s Session) error {
 		}
 		states = append(states, state)
 	}
-	commit, err := head(integration(dir))
-	issue := ""
-	if err != nil {
-		issue = err.Error()
+	var commit, issue string
+	if s.Project.Common != "" {
+		var err error
+		commit, err = head(integration(dir))
+		if err != nil {
+			issue = err.Error()
+		}
 	}
 	allowances := map[string]remedyAllowance{}
 	taskDir := filepath.Join(dir, "tasks")

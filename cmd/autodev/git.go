@@ -14,18 +14,76 @@ func git(dir string, args ...string) (string, error) {
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
 		switch key {
-		case "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+		case "LC_ALL", "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
 			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
 			"GIT_NAMESPACE", "GIT_PREFIX":
 		default:
 			cmd.Env = append(cmd.Env, item)
 		}
 	}
+	cmd.Env = append(cmd.Env, "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+// launchProject permits Git's ordinary discovery miss on an accessible
+// directory. A .git entry that Git failed to recognize still requires attention.
+func launchProject(path string) (string, Project, error) {
+	dir, err := canonical(path)
+	if err != nil {
+		return "", Project{}, err
+	}
+	if err := checkDirectory(dir); err != nil {
+		return "", Project{}, err
+	}
+	p, err := projectAt(dir)
+	if err != nil {
+		const missing = "fatal: not a git repository (or any of the parent directories): .git"
+		const boundary = "\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)."
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 128 {
+			return "", Project{}, err
+		}
+		message := err.Error()
+		if !strings.HasSuffix(message, ": "+missing) &&
+			!(strings.Contains(message, ": fatal: not a git repository (or any parent up to mount point ") &&
+				strings.HasSuffix(message, ")"+boundary)) {
+			return "", Project{}, err
+		}
+	}
+	for current := dir; current != p.Path; current = filepath.Dir(current) {
+		marker := filepath.Join(current, ".git")
+		if _, statErr := os.Lstat(marker); statErr == nil {
+			return "", Project{}, fmt.Errorf("Git could not discover the repository at %s", marker)
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return "", Project{}, statErr
+		}
+		if current == filepath.Dir(current) {
+			break
+		}
+	}
+	if p.Common == "" {
+		directory, err := os.Open(dir)
+		if err != nil {
+			return "", Project{}, err
+		}
+		directory.Close()
+	}
+	return dir, p, nil
+}
+
+func checkDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", path)
+	}
+	return nil
 }
 
 func projectAt(dir string) (Project, error) {
@@ -47,7 +105,7 @@ func projectAt(dir string) (Project, error) {
 	}
 	base, err := git(root, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return Project{}, errors.New("project has no HEAD commit; create an initial commit before starting AutoDev")
+		return Project{}, fmt.Errorf("project requires a valid HEAD commit (create an initial commit for a new repository): %w", err)
 	}
 	branch, _ := git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	return Project{Path: root, Common: common, Branch: branch, Base: base}, nil
@@ -130,6 +188,9 @@ func integrations(dir string) []Note {
 // Relocation requires the stored integration worktree to be registered in the
 // destination repository. A fresh clone with the same remote or HEAD is insufficient.
 func relocate(dir string, s Session, path string) error {
+	if _, err := s.repository(""); err != nil {
+		return err
+	}
 	project, err := projectAt(path)
 	if err != nil {
 		return err
