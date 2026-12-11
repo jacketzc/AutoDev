@@ -11,8 +11,6 @@
 [![Release v0.2.0 Pre-release](https://img.shields.io/badge/release-v0.2.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
-AutoDev 是面向 Linux 的 Go CLI。在已有提交的 Git 项目中运行 `autodev`，即可在一个原生 Agent 会话里提出需求、查看实际候选版本并反馈。Proxy 可以直接处理简单任务，也可以按依赖关系安排独立 Worker 开发、只读 Reviewer 审查、返工和本地集成。目标项目默认无需 AutoDev 配置。
-
 **v0.2.0 Pre-release** 下载与更新说明见发布页。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 
 ## 核心目标

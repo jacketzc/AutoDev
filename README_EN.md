@@ -11,8 +11,6 @@
 [![Release v0.2.0 Pre-release](https://img.shields.io/badge/release-v0.2.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
-AutoDev is a Go CLI for Linux. Run `autodev` in a Git project with an existing commit to describe a change, try the actual candidate, and give feedback in one native agent session. The Proxy can handle simple work directly or coordinate independent Workers, read-only Reviewers, fixes, and local integration in dependency order. Target projects can start with zero AutoDev configuration.
-
 Download **v0.2.0 Pre-release** and read the release notes on GitHub. [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 
 ## Core goals
