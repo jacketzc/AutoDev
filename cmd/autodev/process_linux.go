@@ -409,7 +409,7 @@ func runProcess(dir, id string, nfiles int) error {
 		if s.Agent == dshAgent {
 			readDSHResult(dir, s, r, p, files, control, stopping, &result)
 		} else if r.Role == "reviewer" {
-			readCodexReview(path, &result)
+			readCodexReview(path, r.Resume, &result)
 		}
 	}
 	return nil
@@ -441,7 +441,7 @@ func checkReviewedTree(project Project, r Run, result *Result) bool {
 	return false
 }
 
-func readCodexReview(path string, result *Result) {
+func readCodexReview(path, expected string, result *Result) {
 	message := filepath.Join(path, "message")
 	if result.Issue == "" && successfulTurn(*result) {
 		review, err := readReview(message)
@@ -454,9 +454,7 @@ func readCodexReview(path string, result *Result) {
 	if result.Issue == "" {
 		result.Issue = "review execution did not complete"
 	}
-	if raw, err := os.ReadFile(message); err == nil {
-		result.ReviewConcern = hasReviewConcern(raw, nil)
-	}
+	result.ReviewConcern, _ = codexReviewEvidence(path, expected, result.Thread)
 }
 
 func runManagedProcess(dir, path string, s Session, r Run, suffix string, p process, files []*os.File,

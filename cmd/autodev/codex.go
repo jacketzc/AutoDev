@@ -67,8 +67,12 @@ type Review struct {
 // those for explicit disposition instead of treating them as format-only.
 func hasReviewConcern(raw []byte, repaired *Review) bool {
 	text := strings.TrimSpace(string(raw))
-	if body, ok := strings.CutPrefix(text, "```json\n"); ok {
-		text = strings.TrimSuffix(body, "```")
+	if fence, body, ok := strings.Cut(text, "\n"); ok {
+		fence = strings.TrimSpace(fence)
+		if content, closed := strings.CutSuffix(body, "\n```"); closed &&
+			(fence == "```" || strings.EqualFold(fence, "```json")) {
+			text = content
+		}
 	}
 	var report struct {
 		Verdict  json.RawMessage
@@ -142,12 +146,13 @@ func executionEvents(path, expected string) (id, turn, last string) {
 		return "", "", ""
 	}
 	defer in.Close()
-	id, turn, last, _ = scanCodexExecution(in, expected)
+	id, turn, last, _ = scanCodexExecution(in, expected, nil)
 	return
 }
 
-func scanCodexExecution(in io.Reader, expected string) (id, turn, last string, err error) {
+func scanCodexExecution(in io.Reader, expected string, reviewConcern *bool) (id, turn, last string, err error) {
 	reader := bufio.NewReader(in)
+	var concern bool
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		var e codexEvent
@@ -160,17 +165,58 @@ func scanCodexExecution(in io.Reader, expected string) (id, turn, last string, e
 				id, last = e.Thread, e.Type
 			case "turn.started", "turn.failed", "turn.completed":
 				turn, last = e.Type, e.Type
-			case "item.started", "item.updated", "item.completed", "error":
+			case "item.completed":
+				if reviewConcern != nil && id != "" && !concern {
+					if e.Thread != "" && e.Thread != id {
+						return "", "", e.Type, errors.New("Codex native item thread identity mismatch")
+					}
+					var event struct {
+						Item struct{ Type, Text string }
+					}
+					if json.Unmarshal(line, &event) == nil && event.Item.Type == "agent_message" {
+						concern = hasReviewConcern([]byte(event.Item.Text), nil)
+					}
+				}
+				last = e.Type
+			case "item.started", "item.updated", "error":
 				last = e.Type
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
+			if reviewConcern != nil {
+				*reviewConcern = concern
+			}
 			return id, turn, last, nil
 		}
 		if readErr != nil {
 			return id, turn, last, readErr
 		}
 	}
+}
+
+// Check the completed native messages when a run lacks a usable review.
+// A later identity conflict invalidates attribution for stdout.
+func codexReviewEvidence(path, expected, recorded string) (bool, error) {
+	raw, messageErr := os.ReadFile(filepath.Join(path, "message"))
+	if messageErr != nil && !errors.Is(messageErr, os.ErrNotExist) {
+		return false, messageErr
+	}
+	messageConcern := hasReviewConcern(raw, nil)
+	var stdoutConcern bool
+	in, err := os.Open(filepath.Join(path, "stdout"))
+	if err == nil {
+		defer in.Close()
+		id, _, _, err := scanCodexExecution(in, expected, &stdoutConcern)
+		if err != nil {
+			return messageConcern, err
+		}
+		if recorded != "" && id != recorded {
+			return messageConcern, errors.New("Codex native thread disagrees with recorded result")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) || recorded != "" {
+		return messageConcern, err
+	}
+	return messageConcern || stdoutConcern, nil
 }
 
 func agentCommand(dir string, r Run, c Config) []string {

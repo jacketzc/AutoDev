@@ -41,7 +41,7 @@ func TestFailedReviewPreservesNativeEvidence(t *testing.T) {
 			result := Result{Exit: 1, Stopped: true, Head: r.Head, Finished: start.Add(time.Second)}
 			if backend == codexAgent {
 				writeReviewEvidence(t, filepath.Join(path, "message"), reviewBlocked)
-				readCodexReview(path, &result)
+				readCodexReview(path, r.Resume, &result)
 			} else {
 				dshReviewEvents(t, filepath.Join(path, "stdout"), dir, "session-"+recoveryThread, reviewBlocked)
 				readDSHResult(dir, Session{}, r, process{}, nil, nil, nil, &result)
@@ -81,6 +81,34 @@ func TestFailedReviewPreservesNativeEvidence(t *testing.T) {
 			if backend == codexAgent {
 				dshTestWrite(t, filepath.Join(path, "message"), "invalid JSON")
 				check(false)
+				if err := os.Remove(filepath.Join(path, "message")); err != nil {
+					t.Fatal(err)
+				}
+				item := fmt.Sprintf(`"item":{"id":"item_1","type":"agent_message","text":%q}`, reviewBlocked)
+				start := fmt.Sprintf(`{"type":"thread.started","thread_id":%q}`+"\n", recoveryThread)
+				completed := `{"type":"item.completed",` + item + "}\n"
+				dshTestWrite(t, stdout, completed+start)
+				check(false) // The completed item preceded thread attribution.
+				dshTestWrite(t, stdout, start+`{"type":"item.updated",`+item+"}\n")
+				check(false)
+				dshTestWrite(t, stdout, start+completed)
+				for i, message := range []string{"", "", "invalid JSON"} {
+					if i != 0 {
+						dshTestWrite(t, filepath.Join(path, "message"), message)
+					}
+					observed := result
+					observed.Thread = recoveryThread
+					readCodexReview(path, r.Resume, &observed)
+					if !observed.ReviewConcern || observed.Review != nil {
+						t.Fatalf("stdout-only review was not retained: %+v", observed)
+					}
+					check(true) // Legacy failed result.
+				}
+				dshTestWrite(t, filepath.Join(path, "message"), "")
+				if err := os.Remove(filepath.Join(path, "result.json")); err != nil {
+					t.Fatal(err)
+				}
+				check(true) // Interrupted run with stdout and a precreated empty message.
 				dshTestWrite(t, stdout, `{"type":"thread.started","thread_id":"invalid"}`+"\n")
 			} else {
 				dshReviewEvents(t, stdout, dir, result.Thread, "invalid JSON")
@@ -105,11 +133,15 @@ func TestDSHReviewRepairEvidence(t *testing.T) {
 		name, draft, final string
 		stop, dirty, move  bool
 		wrongRepo          bool
+		crlfFence          bool
 		exit               int
 	}{
 		{name: "preserved note", draft: reviewNotes, final: reviewNotes},
 		{name: "dropped note", draft: reviewNotes, final: reviewPass},
 		{name: "dropped verdict", draft: reviewBlocked, final: reviewPass},
+		{name: "dropped CRLF-fenced verdict and finding", draft: strings.Replace(reviewNotes, "PASS_WITH_NOTES", "CHANGES_REQUIRED", 1),
+			final: reviewPass, crlfFence: true},
+		{name: "dropped CRLF-fenced finding", draft: reviewNotes, final: reviewPass, crlfFence: true},
 		{name: "stopped and dirty", draft: reviewPass, final: reviewPass, stop: true, dirty: true},
 		{name: "failed and changed head", draft: reviewPass, final: "bad", exit: 1, move: true},
 		{name: "failed ownership check", draft: reviewPass, final: "bad", exit: 1, wrongRepo: true},
@@ -120,6 +152,9 @@ func TestDSHReviewRepairEvidence(t *testing.T) {
 			r := Run{ID: "review", Role: "reviewer", Tree: tree, Head: dshTestGit(t, tree, "rev-parse", "HEAD")}
 			path := runDir(dir, r.ID)
 			draft := strings.TrimSuffix(tc.draft, "}") + `,"extra":true}`
+			if tc.crlfFence {
+				draft = "```json\r\n" + tc.draft + "\r\n```\r\n"
+			}
 			dshReviewEvents(t, filepath.Join(path, "stdout"), tree, id, draft)
 			dshReviewEvents(t, filepath.Join(path, "stdout.format-repair"), tree, id, tc.final)
 			if tc.dirty {

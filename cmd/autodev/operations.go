@@ -234,18 +234,8 @@ func reviewEvidenceBlocks(dir, backend string, state RunStatus, repaired *Review
 	}
 	switch backend {
 	case codexAgent:
-		in, err := os.Open(stdout)
-		if err == nil {
-			defer in.Close()
-			id, _, _, err := scanCodexExecution(in, state.Resume)
-			if err != nil || thread != "" && id != thread {
-				return true
-			}
-		} else if !errors.Is(err, os.ErrNotExist) || thread != "" {
-			return true
-		}
-		raw, err := os.ReadFile(filepath.Join(path, "message"))
-		return err != nil && !errors.Is(err, os.ErrNotExist) || hasReviewConcern(raw, nil)
+		concern, err := codexReviewEvidence(path, state.Resume, thread)
+		return err != nil || concern
 	case dshAgent:
 		id, first, anomaly := dshReviewEvidence(stdout, state.Run, repaired != nil)
 		if anomaly || thread != "" && id != thread || hasReviewConcern([]byte(first), repaired) {
