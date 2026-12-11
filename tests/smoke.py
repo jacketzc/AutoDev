@@ -144,11 +144,16 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert interrupted["Status"]=="interrupted" and "cause unknown" in interrupted["Issue"]
     assert interrupted["Recovery"]==missing["Recovery"] and "Result" not in interrupted
     listed=next(state for state in cli("agent","status",session=third) if state["ID"]==incomplete)
-    assert listed=={key:value for key,value in interrupted.items() if key!="Recovery"}
+    assert listed=={"ID":incomplete,"Role":"worker","Task":"incomplete","Status":"interrupted",
+                    "Issue":interrupted["Issue"],"NativeID":interrupted["Recovery"]["NativeID"],
+                    "LastEvent":"item.completed","Logs":str(logs)}
     assert cli("agent","result",incomplete,session=third)["execution"]==interrupted
     assert cli("agent","wait","--any",incomplete,session=third)==interrupted
     retry=cli("agent","resume",incomplete,"--effort","high","--prompt","RECOVERED_HOLD",session=third)["id"]
     try:
+        listing=cli("agent","status",session=third)
+        assert listing[0]["ID"]==retry and listing[0]["Status"] in {"starting","running"}
+        assert "Model" not in listing[0] and "Args" not in listing[0]
         duplicate=invoke("agent","resume",incomplete,"--prompt","duplicate",session=third,ok=False)
         assert "resource_busy" in duplicate
     finally:
@@ -193,6 +198,9 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     bad=cli("agent","start","reviewer","--for",worker,"--prompt","KNOWN_DEFECT",session=first)["id"]
     assert wait(first,bad)["Result"]["Review"]["Verdict"]=="CHANGES_REQUIRED"
     assert "unresolved" in invoke("git","integrate","--from",worker,"--reason","attempt",session=first,ok=False)
+    same_head=cli("agent","resume",bad,"--prompt","second opinion",session=first)["id"]
+    assert wait(first,same_head)["Result"]["Review"]["Verdict"]=="PASS"
+    assert bad in invoke("git","integrate","--from",worker,"--review",same_head,session=first,ok=False)
     fixed=cli("agent","resume",worker,"--fix","--prompt","CORRECT",session=first)["id"]
     observed=wait(first,fixed)
     assert observed["Round"]==1 and observed["Resume"]==observed["Result"]["Thread"]
@@ -206,14 +214,19 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     challenged=cli("agent","resume",bad,"--for",fixed,"--prompt","BROKEN_REPORT",session=first)["id"]
     invalid=wait(first,challenged)
     assert not invalid["Result"]["Review"] and "unavailable" in invalid["Result"]["Issue"]
+    assert challenged in invoke("git","integrate","--from",fixed,"--reason","before retry",session=first,ok=False)
     assert "INCORRECT" in recorded_prompt(bad) and "INCORRECT" not in recorded_prompt(challenged)
     assert "git diff "+wait(first,bad)["Head"]+" "+invalid["Head"] in recorded_prompt(challenged)
     good=cli("agent","resume",challenged,"--for",fixed,"--prompt","verify correct",session=first)["id"]
     observed_review=wait(first,good)
     assert observed_review["Result"]["Review"]["Verdict"]=="PASS"
     commit=observed_review["Head"]
-    cli("session","record","--kind","disposition","--run",challenged,"--commit",commit,
-        "--text","Replacement review of exact revision passed.",session=first)
+    summaries=cli("agent","status",session=first)
+    review=next(state for state in summaries if state["Role"]=="reviewer")
+    assert review=={"ID":good,"Role":"reviewer","Task":"feature","Status":"finished","Head":commit,
+                    "Verdict":"PASS","Exit":0,"Logs":str(sessions/first/"runs"/good)}
+    assert all(state["ID"] not in {bad,same_head,challenged} for state in summaries)
+    assert cli("agent","result",bad,session=first)["execution"]["Result"]["Review"]["Findings"]
     preview=cli("preview","start","--source","--","sleep","18",session=first)["id"]
     assert "resource_busy" in invoke("git","integrate","--from",fixed,"--review",good,session=first,ok=False)
     cli("preview","stop",preview,session=first)

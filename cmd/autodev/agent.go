@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -166,6 +167,52 @@ func annotateAgentRecovery(dir, backend string, state *RunStatus) {
 	}
 }
 
+type agentSummary struct {
+	ID, Role, Status string
+	Task             string `json:",omitempty"`
+	Head             string `json:",omitempty"`
+	Verdict          string `json:",omitempty"`
+	Exit             *int   `json:",omitempty"`
+	Issue            string `json:",omitempty"`
+	NativeID         string `json:",omitempty"`
+	LastEvent        string `json:",omitempty"`
+	Logs             string
+}
+
+func summarizeAgent(dir, backend string, state RunStatus) agentSummary {
+	annotateAgentRecovery(dir, backend, &state)
+	summary := agentSummary{ID: state.ID, Role: state.Role, Task: state.Task, Status: state.Status,
+		Head: state.Head, Issue: state.Issue, Logs: runDir(dir, state.ID)}
+	if r := state.Result; r != nil {
+		summary.Exit = &r.Exit
+		if r.Head != "" && state.Role == "worker" {
+			summary.Head = r.Head
+		}
+		if r.Review != nil {
+			summary.Verdict = r.Review.Verdict
+		}
+		if summary.Issue == "" {
+			summary.Issue = r.Issue
+		}
+		if summary.Issue == "" {
+			summary.Issue = r.Error
+		}
+		if summary.Issue == "" && (r.Review == nil || r.ReviewConcern) {
+			summary.Issue = r.FormatIssue
+		}
+		if r.Stopped && summary.Issue == "" {
+			summary.Issue = "stopped"
+		}
+	}
+	if state.Captured != "" {
+		summary.Head = state.Captured
+	}
+	if state.Recovery != nil {
+		summary.NativeID, summary.LastEvent = state.Recovery.NativeID, state.Recovery.LastEvent
+	}
+	return summary
+}
+
 func statuses(dir, backend string, ids, roles []string, resultOnly bool) error {
 	if len(ids) > 1 || (resultOnly && len(ids) != 1) {
 		return errors.New("provide an execution ID")
@@ -196,7 +243,26 @@ func statuses(dir, backend string, ids, roles []string, resultOnly bool) error {
 			states = append(states, state)
 		}
 	}
-	return emit(states)
+	sort.SliceStable(states, func(i, j int) bool {
+		if active(states[i]) != active(states[j]) {
+			return active(states[i])
+		}
+		return states[i].Started.After(states[j].Started)
+	})
+	summaries := make([]agentSummary, 0, len(states))
+	seen := map[[2]string]bool{}
+	for _, state := range states {
+		// Keep current activity and the latest completed handoff per task and role.
+		if !active(state) {
+			key := [2]string{state.Task, state.Role}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		summaries = append(summaries, summarizeAgent(dir, backend, state))
+	}
+	return emit(summaries)
 }
 
 func stopSelected(dir string, args, roles []string) error {

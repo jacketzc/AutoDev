@@ -14,7 +14,13 @@ Worker 和 Reviewer 共享 `codex exec` 执行层。Worker 使用目标 Worktree
 
 Worker 和 Reviewer 通过官方 `dsh headless` 运行，分别使用原生 workspace-write 和 read-only，在模型连接之外限制 Shell。Worker 使用自己的工作树与私有临时目录。Reviewer 的工具禁止网络连接，审查使用准确的 Base/Head 和既有 JSON Schema。退出码、原生 Session 与完整终止事件共同决定是否完成。可在同一个 Reviewer Session 内自动补救一次格式错误，独立保存日志，不占逻辑缺陷返工次数。
 
-只有用户级 `config.toml` 接受 `[agents.codex]` 和 `[agents.deepseek]` 的程序设置。`default_agent` 沿用原配置层级，新建时还可用 `--agent` 覆盖。恢复使用记录的后端，旧 Codex 会话兼容读取。
+只有用户级 `config.toml` 接受 `[agents.codex]` 和 `[agents.deepseek]` 的程序设置。`default_agent` 沿用原配置层级，新建时还可用 `--agent` 覆盖。恢复使用记录的后端，旧 Codex 会话兼容读取。Codex Worker 的原生子 Agent 默认关闭，可显式设置 `max_subagents_per_worker` 启用。
+
+`agent status` 显示活跃运行及每个任务、角色最近一次结束的摘要。`agent status RUN` 和 `agent result RUN` 可查询历次运行的完整状态、审查结论和日志路径。同一任务、Base 和 Head 上后续有效审查可覆盖之前的运行或格式故障，仍需处理实质发现及工作树版本异常。
+
+## 用量
+
+`autodev usage` 离线读取本地记录。一次原生线程可被多次恢复，因此按已核实归属的线程累计一次，再汇总到角色和会话。日志访问校验、线程与工作树校验以及计数核对分别约束可读取、可归属和可累加的数据。Codex 压缩响应须用对应版本的原生响应计数和累计快照相互验证。数据不可靠时仅保留已观测的下界或报告未知。当前无法验证 DSH 用量及 Codex 原生子 Agent 的覆盖范围。
 
 ## 进程和恢复
 

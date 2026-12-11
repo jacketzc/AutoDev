@@ -416,9 +416,13 @@ func runProcess(dir, id string, nfiles int) error {
 			case !successfulTurn(result):
 				result.Issue = "review execution did not complete"
 			default:
-				result.Review, err = readReview(filepath.Join(path, "message"))
+				message := filepath.Join(path, "message")
+				result.Review, err = readReview(message)
 				if err != nil {
 					result.Issue = "review output unavailable: " + err.Error()
+					if raw, err := os.ReadFile(message); err == nil {
+						result.ReviewConcern = hasReviewConcern(raw)
+					}
 				}
 			}
 		}

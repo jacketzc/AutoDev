@@ -127,12 +127,14 @@ func TestSessionUsage(t *testing.T) {
 	}
 }
 
+func usageSnapshot(data string) string {
+	return `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":` + data + `}}}` + "\n"
+}
+
 func TestUsageRolloutUnverifiedCounters(t *testing.T) {
 	const id = "41111111-1111-4111-a111-111111111111"
 	const meta = `{"type":"session_meta","payload":{"id":"` + id + `","cwd":"/work","source":"cli"}}` + "\n"
-	snapshot := func(data string) string {
-		return `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":` + data + `}}}` + "\n"
-	}
+	snapshot := usageSnapshot
 	first := snapshot(`{"input_tokens":20,"output_tokens":5,"total_tokens":25}`)
 	for _, tc := range []struct {
 		name, data string
@@ -166,9 +168,7 @@ func TestUsageNativeResponseAccounting(t *testing.T) {
 		return fmt.Sprintf(`{"input_tokens":%d,"cached_input_tokens":%d,"output_tokens":%d,"reasoning_output_tokens":%d,"total_tokens":%d}`,
 			input, cached, output, reasoning, input+output)
 	}
-	snapshot := func(data string) string {
-		return `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":` + data + `}}}` + "\n"
-	}
+	snapshot := usageSnapshot
 	native := func(response, usage, total string) string {
 		return fmt.Sprintf(`{"type":"token_usage_record","payload":{"thread_id":%q,"turn_id":%q,"root_turn_id":%q,"response_id":%q,"usage":%s,"thread_token_usage":%s}}`+"\n",
 			id, id, id, response, usage, total)

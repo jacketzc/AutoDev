@@ -92,6 +92,7 @@ type Run struct {
 type Result struct {
 	FormatIssue      string `json:",omitempty"`
 	FormatRepairExit *int   `json:",omitempty"`
+	ReviewConcern    bool   `json:",omitempty"`
 	Exit             int
 	Error            string
 	Thread           string
@@ -122,7 +123,7 @@ func storage() string {
 }
 
 func loadConfig(project, explicit string) (Config, Config, error) {
-	effective := Config{Workers: 3, Reviewers: 2, Subagents: 2, Retries: 2, Visual: true, Desktop: "temporary", DefaultAgent: codexAgent}
+	effective := Config{Workers: 3, Reviewers: 2, Retries: 2, Visual: true, Desktop: "temporary", DefaultAgent: codexAgent}
 	effective.Agents.Codex.Executable = codexAgent
 	effective.Agents.DeepSeek.Executable = "dsh"
 	paths := []string{configPath(), "", explicit}

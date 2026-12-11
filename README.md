@@ -22,7 +22,7 @@
 ## 核心功能
 
 - **原生 Agent 会话**。默认使用 Codex，可选择 DeepSeek Harness。沿用所选后端的原生登录、沙盒和审批，退出后按会话 ID 恢复。
-- **按依赖关系协调开发**。Proxy 可直接处理简单任务，也可让 Worker 在独立 Git 工作树中并行开发。
+- **按依赖关系协调开发**。Proxy 权衡工作量、风险、可并行程度和交接成本，可直接完成小型低风险功能，也可委派 Worker 在独立 Git 工作树中开发。
 - **独立审查与有上限的返工**。只读 Reviewer 审查指定提交，Proxy 按任务累计返工轮次，并可在某项任务暂停后继续处理无关工作。
 - **本地候选与人工验收**。使用项目自己的命令启动 CLI、Web 或桌面候选，通过同一会话反馈。
 
@@ -160,7 +160,7 @@ flowchart TD
 
 ## 配置与权限
 
-内置默认值为 3 个并行 Worker、2 个并行 Reviewer、每个 Worker 2 个原生子 Agent、每个任务 2 轮常规返工，默认允许视觉审查并采用临时桌面授权。配置依次由内置默认值、用户文件、项目根目录的 `.autodev.toml` 和 `AUTODEV_CONFIG_FILE` 指定的文件覆盖。项目和单次调用只能收紧用户级 Worker、Reviewer 并发上限。配置及数据使用 XDG 目录，默认路径为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。 [配置示例](config.example.toml)
+内置默认值为 3 个并行 Worker、2 个并行 Reviewer、每个 Worker 0 个原生子 Agent（可显式配置启用）、每个任务 2 轮常规返工，默认允许视觉审查并采用临时桌面授权。配置依次由内置默认值、用户文件、项目根目录的 `.autodev.toml` 和 `AUTODEV_CONFIG_FILE` 指定的文件覆盖。项目和单次调用只能收紧用户级 Worker、Reviewer 并发上限。配置及数据使用 XDG 目录，默认路径为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。 [配置示例](config.example.toml)
 
 Codex 后端沿用 Codex 的登录状态、原生沙盒、审批和 Hook 信任。Proxy 可为 Worker 和 Reviewer 指定模型及思考强度，新任务在省略参数时使用 Codex 默认值，恢复时沿用对应的先前设置。Worker 因原生权限无法提交时，Proxy 可检查后通过原生审批提交明确列出的文件。
 

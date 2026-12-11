@@ -36,6 +36,7 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 		return
 	}
 	result.FormatIssue = err.Error()
+	result.ReviewConcern = hasReviewConcern([]byte(final))
 	result.Issue = "review format repair did not complete"
 	if stopping() {
 		result.Stopped = true
@@ -91,6 +92,7 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	}
 	result.Review, err = parseDSHReview(final)
 	if err != nil {
+		result.ReviewConcern = result.ReviewConcern || hasReviewConcern([]byte(final))
 		result.Issue = fmt.Sprintf("invalid review after one format repair: %v", err)
 		return
 	}

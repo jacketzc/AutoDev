@@ -254,6 +254,8 @@ func sessionUsage(dir string, s Session, session *os.File) usageReport {
 		"Only recorded AutoDev threads are included. Native subagent coverage and overlap are unknown.",
 		"Actual request counts and per-run token deltas are unavailable.",
 	}
+	// Resume can bind several runs to one native thread. Count its cumulative
+	// rollout once, and exclude it entirely if the run owners disagree.
 	threads := map[string]*usageThread{}
 	addThread := func(id, role, task, tree string, started time.Time) {
 		if t, ok := threads[id]; ok {
@@ -357,7 +359,14 @@ func sessionUsage(dir string, s Session, session *os.File) usageReport {
 	}
 	var total tokenCounts
 	roles := map[string]tokenCounts{}
+	for _, r := range report.Runs {
+		if r.Role != "" {
+			roles[r.Role] = tokenCounts{}
+		}
+	}
 	for _, t := range report.Threads {
+		role := roles[t.Role]
+		roles[t.Role] = role
 		if t.conflicted {
 			t.Issues = append(t.Issues, "Conflicting thread attribution. Usage excluded.")
 			continue
@@ -368,26 +377,21 @@ func sessionUsage(dir string, s Session, session *os.File) usageReport {
 		}
 		t.readRollout(root)
 		if c := t.Observed.tokenCounts; c.Total != nil {
-			next, role := total.add(c), roles[t.Role].add(c)
+			next := total.add(c)
 			if next.Total == nil {
 				report.Limits = append(report.Limits, "Observed token totals exceed the supported range. Session totals are unavailable.")
 				return report
 			}
-			total, roles[t.Role] = next, role
+			total, roles[t.Role] = next, role.add(c)
 		}
 	}
 	report.Observed = total.usage()
 	if total.Total != nil {
 		report.Coverage = "partial"
 	}
-	report.Roles = make(map[string]tokenUsage)
-	for _, t := range report.Threads {
-		report.Roles[t.Role] = roles[t.Role].usage()
-	}
-	for _, r := range report.Runs {
-		if r.Role != "" {
-			report.Roles[r.Role] = roles[r.Role].usage()
-		}
+	report.Roles = make(map[string]tokenUsage, len(roles))
+	for role, counts := range roles {
+		report.Roles[role] = counts.usage()
 	}
 	return report
 }
@@ -749,6 +753,8 @@ func (r *codexResponseUsage) corroborate(primary tokenCounts) {
 		r.invalid = *primary.Total != 0
 		return
 	}
+	// In the verified CLI version, compaction responses can be absent from
+	// token_count. Require the adjusted snapshot to match all native counters.
 	r.invalid = !r.omitted.add(primary).sameFull(r.total)
 	r.confirmed = !r.invalid
 	if r.confirmed && r.compaction != 0 {

@@ -22,7 +22,7 @@ Download **v0.2.0 Pre-release** and read the release notes on GitHub. [GitHub Re
 ## Core features
 
 - **Native agent sessions** preserve each backend's authentication, sandboxing, and approvals. Codex remains the default. Resume the same session by ID.
-- **Development in dependency order** lets the Proxy handle simple changes directly or run Workers in parallel in separate Git worktrees.
+- **Development in dependency order** lets the Proxy handle small, low-risk changes directly or delegate based on workload, risk, parallelism, and handoff cost.
 - **Independent review and bounded fixes** use read-only Reviewers on pinned commits. Fix limits apply per task, so independent work can continue when one task pauses.
 - **Local previews and human acceptance** use the project's own commands to launch CLI, web, or desktop candidates, with feedback in the same session.
 
@@ -160,7 +160,7 @@ Fix rounds count against the same logical task. When a nonzero regular limit is 
 
 ## Configuration and permissions
 
-Defaults allow 3 concurrent Workers, 2 concurrent Reviewers, 2 native subagents per Worker, and 2 regular review-fix rounds per task. Visual review is enabled and desktop authorization defaults to temporary. Settings load in order from built-in defaults, the user file, the project's optional `.autodev.toml`, and the file named by `AUTODEV_CONFIG_FILE`. Project and invocation settings can only tighten the per-user Worker and Reviewer concurrency limits. Configuration and session data follow XDG, with defaults at `~/.config/autodev/config.toml` and `~/.local/share/autodev/sessions/`. [Example configuration](config.example.toml)
+Defaults allow 3 concurrent Workers, 2 concurrent Reviewers, 0 native subagents per Worker (opt in with `max_subagents_per_worker`), and 2 regular review-fix rounds per task. Visual review is enabled and desktop authorization defaults to temporary. Settings load in order from built-in defaults, the user file, the project's optional `.autodev.toml`, and the file named by `AUTODEV_CONFIG_FILE`. Project and invocation settings can only tighten the per-user Worker and Reviewer concurrency limits. Configuration and session data follow XDG, with defaults at `~/.config/autodev/config.toml` and `~/.local/share/autodev/sessions/`. [Example configuration](config.example.toml)
 
 The Codex backend uses Codex's existing authentication, native sandbox, approvals, and hook trust. The Proxy can choose Worker and Reviewer models and reasoning effort. Omitted settings use Codex defaults for new runs and inherit the corresponding earlier settings on resume. If a Worker cannot commit under native permissions, the Proxy can inspect its changes and request native approval to commit explicitly listed files.
 

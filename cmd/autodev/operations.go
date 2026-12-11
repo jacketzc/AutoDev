@@ -124,7 +124,8 @@ func integrateCommand(dir string, s Session, args []string) error {
 }
 
 func reviewDecision(dir string, worker Run, target, reviewID, reason string) error {
-	var blocking []string
+	var blocking []RunStatus
+	var latestValid time.Time
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
 		if err != nil {
@@ -140,14 +141,17 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 		if active(state) {
 			return errors.New("review for this revision is still active")
 		}
-		if state.Result == nil || state.Result.Review == nil {
-			blocking = append(blocking, id)
+		if !usableReview(state) {
+			blocking = append(blocking, state)
 			continue
+		}
+		if r.Started.After(latestValid) {
+			latestValid = r.Started
 		}
 		switch state.Result.Review.Verdict {
 		case "PASS", "PASS_WITH_NOTES":
 		default:
-			blocking = append(blocking, id)
+			blocking = append(blocking, state)
 		}
 	}
 	notes := integrations(dir)
@@ -159,9 +163,16 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 		}
 		return false
 	}
-	for _, id := range blocking {
-		if !hasDisposition(id) {
-			return fmt.Errorf("review %s is unresolved; repair or record an evidence-based disposition for %s", id, target)
+	for _, state := range blocking {
+		failedAt := state.Started
+		if state.Result != nil && state.Result.Finished.After(failedAt) {
+			failedAt = state.Result.Finished
+		}
+		if latestValid.After(failedAt) && reviewRetryable(state) {
+			continue
+		}
+		if !hasDisposition(state.ID) {
+			return fmt.Errorf("review %s is unresolved; repair or record an evidence-based disposition for %s", state.ID, target)
 		}
 	}
 	if reviewID != "" {
@@ -176,7 +187,7 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 		if err != nil {
 			return err
 		}
-		passed := state.Result != nil && state.Result.Review != nil &&
+		passed := usableReview(state) &&
 			(state.Result.Review.Verdict == "PASS" || state.Result.Review.Verdict == "PASS_WITH_NOTES")
 		if !passed && !hasDisposition(reviewID) {
 			return errors.New("review has no usable passing result or disposition")
@@ -186,6 +197,25 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 		return note(dir, Note{Kind: "disposition", Task: worker.Task, Run: worker.ID, Commit: target, Text: reason})
 	}
 	return nil
+}
+
+func usableReview(state RunStatus) bool {
+	r := state.Result
+	return r != nil && r.Review != nil && !r.ReviewConcern && !r.Dirty && r.Head == state.Head && successfulTurn(*r)
+}
+
+func reviewRetryable(state RunStatus) bool {
+	r := state.Result
+	if r == nil {
+		return state.Status == "interrupted"
+	}
+	if r.Review != nil || r.ReviewConcern || r.Dirty || (r.Head != "" && r.Head != state.Head) ||
+		strings.HasPrefix(r.Issue, "reviewed tree changed") {
+		return false
+	}
+	return r.FormatIssue != "" || r.Stopped || r.Error != "" ||
+		(r.Head == state.Head && (r.Exit != 0 || r.Turn != "turn.completed" ||
+			strings.HasPrefix(r.Issue, "review output unavailable:")))
 }
 
 type cleanItem struct{ Path, Task, Outcome, Reason string }

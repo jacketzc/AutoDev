@@ -9,7 +9,7 @@ max_reviewers = 2
 
 # 每个 Worker 的原生 Codex 子 Agent 并发上限；0 表示禁用。
 # 对本机 Codex 版本的实际映射必须经过 P0 验证。
-max_subagents_per_worker = 2
+max_subagents_per_worker = 0
 
 # 每逻辑开发任务正常自动缺陷返工轮次上限。
 # 非零上限耗尽后，只有明确新方案才允许额外补救一次。

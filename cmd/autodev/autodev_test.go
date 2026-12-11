@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -23,15 +24,15 @@ func TestConfigLayering(t *testing.T) {
 		}
 	}
 	c, _, err := loadConfig(root, "")
-	if err != nil || c.Workers != 3 || c.Reviewers != 2 || c.Subagents != 2 || c.Retries != 2 || !c.Visual || c.Desktop != "temporary" || c.DefaultAgent != codexAgent || c.Agents.Codex.Executable != "codex" || c.Agents.DeepSeek.Executable != "dsh" {
+	if err != nil || c.Workers != 3 || c.Reviewers != 2 || c.Subagents != 0 || c.Retries != 2 || !c.Visual || c.Desktop != "temporary" || c.DefaultAgent != codexAgent || c.Agents.Codex.Executable != "codex" || c.Agents.DeepSeek.Executable != "dsh" {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 	write(configPath(), "max_workers = 2\nallow_visual_review = false\n")
 	write(filepath.Join(root, ".autodev.toml"), "max_workers = 29\nmax_reviewers = 1\n")
 	overlay := filepath.Join(root, "overlay.toml")
-	write(overlay, "max_reviewers = 7\ndesktop_control = 'session'\n")
+	write(overlay, "max_reviewers = 7\nmax_subagents_per_worker = 2\ndesktop_control = 'session'\n")
 	c, g, err := loadConfig(root, overlay)
-	if err != nil || c.Workers != 2 || c.Reviewers != 2 || c.Visual || c.Desktop != "session" || g.Workers != 2 {
+	if err != nil || c.Workers != 2 || c.Reviewers != 2 || c.Subagents != 2 || c.Visual || c.Desktop != "session" || g.Workers != 2 {
 		t.Fatalf("layers: %+v, global: %+v, error: %v", c, g, err)
 	}
 	write(overlay, "desktop_control = 'typo'\n")
@@ -107,10 +108,62 @@ func TestStaleIdentity(t *testing.T) {
 	}
 }
 
+func TestReviewRetryRequiresLaterExactReview(t *testing.T) {
+	started := time.Now()
+	worker := Run{Task: "feature", Base: "base"}
+	first := Run{ID: "first", Role: "reviewer", Task: worker.Task, Base: worker.Base, Head: "target", Started: started}
+	second := first
+	second.ID, second.Started = "second", started.Add(time.Minute)
+	for _, tc := range []struct {
+		name   string
+		change func(*Run, *Result)
+		allow  bool
+	}{
+		{"matching retry", func(*Run, *Result) {}, true},
+		{"different task", func(r *Run, _ *Result) { r.Task = "other" }, false},
+		{"different base", func(r *Run, _ *Result) { r.Base = "other" }, false},
+		{"different head", func(r *Run, _ *Result) { r.Head = "other" }, false},
+		{"earlier review", func(r *Run, _ *Result) { r.Started = started.Add(-time.Minute) }, false},
+		{"version fault", func(_ *Run, result *Result) { result.Dirty = true }, false},
+		{"malformed report with concern", func(_ *Run, result *Result) { result.ReviewConcern = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			retry := second
+			fault := Result{Head: first.Head, Turn: "turn.completed", FormatIssue: "invalid review", Finished: started.Add(time.Second)}
+			tc.change(&retry, &fault)
+			pass := Result{Head: retry.Head, Thread: "native-id", Turn: "turn.completed",
+				Review: &Review{Verdict: "PASS"}, Finished: retry.Started.Add(time.Second)}
+			for _, pair := range []struct {
+				run    Run
+				result Result
+			}{{first, fault}, {retry, pass}} {
+				path := runDir(dir, pair.run.ID)
+				if err := os.MkdirAll(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeJSON(filepath.Join(path, "run.json"), pair.run); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeJSON(filepath.Join(path, "result.json"), pair.result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := reviewDecision(dir, worker, first.Head, "", ""); (err == nil) != tc.allow {
+				t.Fatalf("review decision: %v", err)
+			}
+		})
+	}
+}
+
 func TestRoleParameters(t *testing.T) {
 	r := Run{ID: "run", Role: "worker"}
 	joined := strings.Join(agentCommand("/tmp/session", r, Config{Subagents: 0}), " ")
 	if !strings.Contains(joined, "agents.enabled=false") || !strings.Contains(joined, "--sandbox workspace-write") {
+		t.Fatal(joined)
+	}
+	joined = strings.Join(agentCommand("/tmp/session", r, Config{Subagents: 2}), " ")
+	if !strings.Contains(joined, "agents.enabled=true") || !strings.Contains(joined, "agents.max_concurrent_threads_per_session=2") {
 		t.Fatal(joined)
 	}
 	r.Role, r.Resume = "reviewer", "01a2593e-1603-7db3-9429-2f8efa537020"
