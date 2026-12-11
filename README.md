@@ -126,7 +126,9 @@ flowchart TD
     Review -->|发现实际缺陷| Budget{"Proxy 判断该任务还能返工或补救？"}
     Budget -->|有| Fix["恢复 Worker 修复并验证"]
     Fix --> Work
-    Budget -->|用尽| Pause["Proxy 暂停该任务并保留成果与证据"]
+    Budget -->|用尽| Takeover["Proxy 接管并修复原工作树"]
+    Takeover --> Review
+    Budget -->|暂无法修复| Pause["Proxy 暂停该任务并保留成果与证据"]
     Work -->|运行故障持续| Pause
     Review -->|运行故障持续| Pause
     Pause -->|继续无关工作| Plan
@@ -141,7 +143,7 @@ flowchart TD
 
 集成工作树从目标项目的 HEAD 建立，原工作树里的未提交改动留在原处。Proxy 根据依赖关系安排并行工作，为下游任务选择适用的集成基线。通常恢复原 Worker 线程返工，再让原 Reviewer 审查修订后的准确提交。集成使用 Git cherry-pick，发生冲突时保留 Git 状态供处理。
 
-Worker 返工上限按逻辑任务累计。非零常规轮次用完后，可用新方案自动补救一次。上限为 `0` 时关闭两种自动额度。维护者可在终端运行 `autodev session grant-remedy SESSION_ID --task NAME [--count N]`，默认授权一次，可重复授权。Proxy 可接管空闲的 Worker 工作树直接修复，接管不消耗 Worker 额度。此前独立审查未通过的任务须取得修复提交的独立复审通过结果。额度耗尽的任务可以暂停，无关任务仍可继续验证和集成。
+Worker 返工上限按逻辑任务累计。非零常规轮次用完后，可用新方案自动补救一次。上限为 `0` 时关闭两种自动额度。原生 Proxy 退出后，维护者可在终端运行 `autodev session grant-remedy SESSION_ID --task NAME [--count N]`，默认授权一次，可重复授权。Proxy 可接管空闲的 Worker 工作树直接修复，接管不消耗 Worker 额度。此前独立审查未通过的任务须取得修复提交的独立复审通过结果。额度耗尽的任务可以暂停，无关任务仍可继续验证和集成。
 
 ## 常用命令
 

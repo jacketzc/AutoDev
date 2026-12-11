@@ -29,7 +29,7 @@ const usage = `AutoDev v` + version + `
   autodev forceclean [id]         remove idle Worker worktrees, discarding local changes
   autodev config [--edit]        show effective TOML or edit the user file
   autodev session grant-remedy SESSION_ID --task NAME [--count N]
-                                   grant extra repair attempts from the maintainer terminal
+                                   grant extra repair attempts while the native Proxy is closed
   autodev tools                   describe Proxy commands
   autodev --version
 Use --approve-for-me as a prefix to use native Codex automatic approval review.
@@ -52,6 +52,7 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   git integrate --from WORKER_RUN ... [--resolved COMMIT | --retry]
   session record --kind requirement|disposition|acceptance|delivery|pause|complete --text TEXT [--task NAME] [--run RUN] [--commit COMMIT]
   session round --task NAME [--remedy REASON]   reserve the Worker worktree for Proxy repair
+  session round --task NAME --cancel            release an abandoned Proxy reservation
   agent capture WORKER_RUN --proxy-repair       record the committed Proxy repair as a new result
   preview start [--source | --artifact] -- COMMAND ARGS...
   preview status [RUN]

@@ -352,6 +352,15 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply, 
 		return "worktree in use or ownership unknown"
 	}
 	defer guard.Close()
+	var record Task
+	if err := readJSON(taskPath(dir, task), &record); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err.Error()
+	}
+	if _, pending, err := pendingProxyRound(dir, record); err != nil {
+		return err.Error()
+	} else if pending {
+		return "Proxy repair in progress; capture it or cancel the reservation before cleanup"
+	}
 	repo, err := taskRepo(dir, task)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err.Error()

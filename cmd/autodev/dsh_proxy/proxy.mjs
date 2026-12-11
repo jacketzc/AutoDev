@@ -27,7 +27,7 @@ For an inactive runtime interruption, use agent resume without --fix or --remedy
 Integrate: ["git","integrate","--from","WORKER_RUN","--review","REVIEWER_RUN"].
 Run project checks or a preview: ["preview","start","--source","--","COMMAND","ARG"], then ["preview","status","PREVIEW_RUN"].
 When a session note is needed, use ["session","record","--kind","KIND","--text","TEXT"]. Kinds: requirement, disposition, acceptance, delivery, pause, complete. Acceptance and delivery require --commit COMMIT and explicit Human authorization of the exact scope.
-Reserve the idle Worker worktree for direct Proxy repair: ["session","round","--task","NAME"]. After committing the repair with native Git, record it: ["agent","capture","WORKER_RUN","--proxy-repair"]. Use the returned run for exact independent review.
+Reserve the idle Worker worktree for direct Proxy repair: ["session","round","--task","NAME"]. After committing the repair with native Git, record it: ["agent","capture","WORKER_RUN","--proxy-repair"]. Use the returned run for exact independent review. Release an abandoned reservation with ["session","round","--task","NAME","--cancel"].
 Inspect cleanup with ["clean"], remove eligible worktrees with ["clean","--apply"], or run ["forceclean"] for this session only when Human explicitly requests forced cleanup.
 Other commands: agent status RUN, agent stop RUN, preview stop RUN, preview restart RUN.
 Read-only help, status, wait, and result ordinarily need no approval. Native approval handles mutations, including starting Workers and Reviewers.`

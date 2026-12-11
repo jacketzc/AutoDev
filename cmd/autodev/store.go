@@ -70,11 +70,13 @@ type Note struct {
 }
 
 type Round struct {
-	Number int
-	Remedy bool
-	Reason string
-	Kind   string `json:",omitempty"`
-	Run    string `json:",omitempty"`
+	Number    int
+	Remedy    bool
+	Reason    string
+	Kind      string `json:",omitempty"`
+	Run       string `json:",omitempty"`
+	Head      string `json:",omitempty"`
+	Cancelled bool   `json:",omitempty"`
 }
 
 type Task struct {

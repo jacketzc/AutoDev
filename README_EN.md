@@ -126,7 +126,9 @@ flowchart TD
     Review -->|Defect found| Budget{"Proxy checks whether a fix or remedy is available"}
     Budget -->|Yes| Fix["Resume the Worker to fix and verify"]
     Fix --> Work
-    Budget -->|Exhausted| Pause["Proxy pauses this task and retains results"]
+    Budget -->|Exhausted| Takeover["Proxy repairs in the existing Worker tree"]
+    Takeover --> Review
+    Budget -->|Repair blocked| Pause["Proxy pauses this task and retains results"]
     Work -->|Persistent runtime failure| Pause
     Review -->|Persistent runtime failure| Pause
     Pause -->|Continue independent work| Plan
@@ -141,7 +143,7 @@ flowchart TD
 
 The integration worktree starts at the target project's HEAD, with uncommitted changes left in the original checkout. The Proxy schedules parallel work around dependencies and picks an appropriate integration baseline for dependent tasks. It typically resumes the original Worker for a fix and the original Reviewer to check the corrected commit. Integration uses Git cherry-pick and preserves Git's conflict state for resolution.
 
-Worker repair limits apply per logical task. After a nonzero regular limit is exhausted, one automatic remedy is available with a new approach. A limit of `0` disables both automatic allowances. A maintainer can run `autodev session grant-remedy SESSION_ID --task NAME [--count N]` in their terminal to grant additional remedies. The count defaults to one, and grants can be repeated. The Proxy can take over the idle Worker tree without using Worker allowances. If an earlier candidate failed independent review, the repaired commit needs a fresh passing independent review. Independent tasks can still proceed when another task exhausts its allowance.
+Worker repair limits apply per logical task. After a nonzero regular limit is exhausted, one automatic remedy is available with a new approach. A limit of `0` disables both automatic allowances. After closing the native Proxy, a maintainer can run `autodev session grant-remedy SESSION_ID --task NAME [--count N]` in their terminal to grant additional remedies. The count defaults to one, and grants can be repeated. The Proxy can take over the idle Worker tree without using Worker allowances. If an earlier candidate failed independent review, the repaired commit needs a fresh passing independent review. Independent tasks can still proceed when another task exhausts its allowance.
 
 ## Common commands
 

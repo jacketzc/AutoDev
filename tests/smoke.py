@@ -208,7 +208,35 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
                                               ok=False)
     finally:
         env.pop("AUTODEV_ROLE")
+    # The real Proxy lease is authoritative even with a cleared role.
+    sentinel=root/"exit-grant-proxy"
+    process=subprocess.Popen([binary,"resume",third],cwd=repo,
+                             env=dict(env,AUTODEV_TEST_PROXY_EXIT=str(sentinel)),
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            if cli("status",third)["proxy_status"]=="active":
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError("Proxy did not acquire its native lease")
+        assert "exit the native Proxy" in invoke("session","grant-remedy",third,"--task","limited",
+                                                ok=False)
+    finally:
+        sentinel.touch()
+        assert process.wait(timeout=10)==0
     cli("session","grant-remedy",third,"--task","limited","--count","2")
+
+    # Emulate legacy rounds and interruption after persisting the reservation
+    # but before creating a Runner. Both histories survive session resume.
+    limited_task=sessions/third/"tasks/limited.json"
+    history=json.loads(limited_task.read_text())
+    for entry in history["Rounds"]:
+        entry.pop("Run")
+    history["Rounds"].append({"Number":4,"Kind":"authorized","Remedy":True,
+                              "Reason":"interrupted before launch","Run":"orphaned-launch"})
+    limited_task.write_text(json.dumps(history))
+    invoke("resume",third)
 
     # LookPath succeeds, but the Runner cannot start the native executable.
     broken=root/"missing-interpreter"
@@ -239,10 +267,9 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     wait(third,limited)
     assert "no maintainer grant remains" in invoke("agent","resume",limited,"--remedy","extra",
                                                   "--prompt","blocked",session=third,ok=False)
-    limited_task=sessions/third/"tasks/limited.json"
     history=json.loads(limited_task.read_text())
     assert history["RemedyGrants"]==[2,1]
-    assert [r.get("Kind") for r in history["Rounds"]]==[None,None,None]+["authorized"]*4
+    assert [r.get("Kind") for r in history["Rounds"]]==[None,None,None]+["authorized"]*5
     assert wait(third,defective_review)==old_review
 
     # Take over after the budget is exhausted, including after a Proxy resume.
@@ -256,6 +283,10 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         reservation=cli("session","round","--task",task,session=session)
         invoke("resume",session)
         assert cli("session","round","--task",task,session=session)==reservation
+        assert "commit the Proxy repair" in invoke("agent","capture",source,"--proxy-repair",
+                                                   session=session,ok=False)
+        cleanup=next(item for item in cli("clean",session) if item["Task"]==task)
+        assert cleanup["Outcome"]=="retained" and "Proxy repair in progress" in cleanup["Reason"]
         assert "Proxy repair in progress" in invoke("agent","start","worker","--task",task,
                                                    "--remedy","attempt","--prompt","blocked",
                                                    session=session,ok=False)
@@ -289,6 +320,9 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         for flag in [("--fix",),("--remedy","automatic")]:
             assert "disabled" in invoke("agent","resume",zero,*flag,"--prompt","blocked",
                                          session=third,ok=False)
+        abandoned=cli("session","round","--task","zero",session=third)
+        cancelled=cli("session","round","--task","zero","--cancel",session=third)
+        assert cancelled["Run"]==abandoned["Run"] and cancelled["Cancelled"]
         zero=proxy_repair(third,"zero",zero)
         cli("session","grant-remedy",third,"--task","zero")
         zero=cli("agent","start","worker","--task","zero","--remedy","explicitly granted",

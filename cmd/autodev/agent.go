@@ -908,7 +908,7 @@ func pendingProxyRound(dir string, task Task) (Round, bool, error) {
 		return Round{}, false, nil
 	}
 	round := task.Rounds[len(task.Rounds)-1]
-	if round.Kind != "proxy" {
+	if round.Kind != "proxy" || round.Cancelled {
 		return Round{}, false, nil
 	}
 	_, err := loadRun(dir, round.Run)
@@ -921,6 +921,9 @@ func pendingProxyRound(dir string, task Task) (Round, bool, error) {
 func captureProxyRepair(dir string, s Session, source Run, round Round, target string) error {
 	if err := cleanTree(source.Tree); err != nil {
 		return err
+	}
+	if target == round.Head {
+		return errors.New("commit the Proxy repair before capture")
 	}
 	if target == source.Base || !ancestor(source.Tree, source.Base, target) {
 		return errors.New("no descendant commit on the worker baseline")
@@ -945,8 +948,22 @@ func captureProxyRepair(dir string, s Session, source Run, round Round, target s
 }
 
 func failedWorkerLaunch(dir, id string) bool {
+	if id == "" {
+		return false // Legacy round without a run link.
+	}
+	path := runDir(dir, id)
 	var result Result
-	return id != "" && readJSON(filepath.Join(runDir(dir, id), "result.json"), &result) == nil && result.BeforeLaunch
+	err := readJSON(filepath.Join(path, "result.json"), &result)
+	if err == nil {
+		return result.BeforeLaunch
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	// The Worker tree lock rules out a launch still in progress. The
+	// Runner writes its identity before it can start the native process.
+	_, err = os.Stat(filepath.Join(path, "runner.json"))
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func recoverableWorker(dir string, task Task) (Run, error) {
@@ -954,7 +971,8 @@ func recoverableWorker(dir string, task Task) (Run, error) {
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
 		if err == nil && r.Role == "worker" && r.Task == task.ID && r.Repo == task.Repo &&
-			r.Round <= len(task.Rounds) && r.Started.After(last.Started) && !failedWorkerLaunch(dir, id) {
+			r.Round <= len(task.Rounds) && r.Started.After(last.Started) &&
+			(len(r.Args) == 0 || !failedWorkerLaunch(dir, id)) {
 			last = r
 		}
 	}
@@ -1038,6 +1056,16 @@ func grantRemedy(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Block even a Proxy that unsets its inherited role. Use the same
+	// lease as native Proxy launch so a resume cannot race the grant.
+	lease, err := lock(filepath.Join(dir, "proxy.lock"), false)
+	if errors.Is(err, errBusy) {
+		return errors.New("exit the native Proxy before granting a remedy from the maintainer terminal")
+	}
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	return withState(dir, func() error {
 		path := taskPath(dir, *task)
 		var t Task
@@ -1152,6 +1180,7 @@ func sessionCommand(dir string, s Session, args []string) error {
 		return emit(map[string]bool{"recorded": true})
 	case "round":
 		remedy := f.String("remedy", "", "")
+		cancel := f.Bool("cancel", false, "")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -1173,20 +1202,36 @@ func sessionCommand(dir string, s Session, args []string) error {
 			if err := readJSON(path, &t); err != nil {
 				return err
 			}
-			r := Run{Role: "worker", Task: *task, Tree: tree, Repo: t.Repo}
-			if err := verifyRunTree(dir, s, r); err != nil {
-				return err
-			}
 			round, pending, err := pendingProxyRound(dir, t)
 			if err != nil {
 				return err
 			}
-			if !pending {
-				round = Round{Number: len(t.Rounds) + 1, Kind: "proxy", Reason: *remedy, Run: newID()}
-				t.Rounds = append(t.Rounds, round)
-				if err := writeJSON(path, t); err != nil {
+			switch {
+			case *cancel:
+				if !pending {
+					return errors.New("no pending Proxy repair")
+				}
+				round.Cancelled = true
+				t.Rounds[len(t.Rounds)-1] = round
+			case pending:
+				return emit(round)
+			default:
+				r := Run{Role: "worker", Task: *task, Tree: tree, Repo: t.Repo}
+				if err := verifyRunTree(dir, s, r); err != nil {
 					return err
 				}
+				current, err := head(tree)
+				if err != nil {
+					return err
+				}
+				round = Round{Number: len(t.Rounds) + 1, Kind: "proxy", Reason: *remedy, Run: newID(), Head: current}
+				if err := retain(tree, s.ID, round.Run+"-before", current); err != nil {
+					return err
+				}
+				t.Rounds = append(t.Rounds, round)
+			}
+			if err := writeJSON(path, t); err != nil {
+				return err
 			}
 			return emit(round)
 		})
