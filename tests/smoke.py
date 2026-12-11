@@ -325,6 +325,11 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             (incomplete/"README").write_text("preserve existing checkout data\n")
             invoke("repo", "add", str(partial), session=first, ok=False)
             assert (incomplete/"README").read_text() == "preserve existing checkout data\n"
+            with (partial/".git/info/exclude").open("a") as exclude:
+                exclude.write("\nREADME\n")
+            assert git("check-ignore", "README", cwd=incomplete) == "README"
+            invoke("repo", "add", str(partial), session=first, ok=False)
+            assert (incomplete/"README").read_text() == "preserve existing checkout data\n"
             (incomplete/"README").rename(root/"preserved-checkout-data")
             recovered_checkout = cli("repo", "add", str(partial), session=first)
             assert recovered_checkout["Head"] == main_base

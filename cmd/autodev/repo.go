@@ -232,8 +232,8 @@ func ensureRepoTree(dir string, s Session, id, source string) error {
 		if current != p.Base {
 			return errors.New("incomplete integration checkout differs from the saved baseline")
 		}
-		// A merge checkout refuses to overwrite an existing untracked file.
-		if _, err := git(tree, "read-tree", "-m", "-u", p.Base); err != nil {
+		// Re-check out the current branch, protecting ignored files as well.
+		if _, err := git(tree, "checkout", "--no-overwrite-ignore", integrationBranch(s)); err != nil {
 			return err
 		}
 		return verifyIntegration(dir, s, id)
