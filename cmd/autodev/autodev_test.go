@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,21 @@ func TestRounds(t *testing.T) {
 	}
 	if nextRound("", &task, 2, "another remedy", "") == nil || len(task.Rounds) != 3 || !task.Rounds[2].Remedy {
 		t.Fatal(task.Rounds)
+	}
+}
+
+func TestWorkerInputRequiresLaunchReceipt(t *testing.T) {
+	dir := t.TempDir()
+	input := &workerInput{prompt: strings.NewReader("repair request"), receipt: dir}
+	if got, err := io.ReadAll(input); len(got) != 0 || err == nil || input.recorded {
+		t.Fatalf("released input without a launch receipt: %q, %v", got, err)
+	}
+	input.receipt = filepath.Join(dir, "worker-started")
+	if got, err := io.ReadAll(input); string(got) != "repair request" || err != nil {
+		t.Fatalf("did not release input after recording launch: %q, %v", got, err)
+	}
+	if _, err := os.Stat(input.receipt); err != nil {
+		t.Fatal(err)
 	}
 }
 

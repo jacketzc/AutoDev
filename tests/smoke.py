@@ -150,6 +150,16 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
                     "LastEvent":"item.completed","Logs":str(logs)}
     assert cli("agent","result",incomplete,session=third)["execution"]==interrupted
     assert cli("agent","wait","--any",incomplete,session=third)==interrupted
+    # A failed no-charge continuation must leave the same native thread resumable.
+    broken=root/"missing-interpreter"
+    broken.write_text("#!/no-such-autodev-interpreter\n")
+    broken.chmod(0o700)
+    config.write_text(f'[agents.codex]\nexecutable = "{broken}"\n')
+    try:
+        failed_retry=cli("agent","resume",incomplete,"--prompt","launch failure",session=third)["id"]
+        assert wait(third,failed_retry)["Result"]["BeforeLaunch"]
+    finally:
+        config.unlink()
     retry=cli("agent","resume",incomplete,"--effort","high","--prompt","RECOVERED_HOLD",session=third)["id"]
     try:
         listing=cli("agent","status",session=third)
@@ -244,9 +254,6 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     invoke("resume",third)
 
     # LookPath succeeds, but the Runner cannot start the native executable.
-    broken=root/"missing-interpreter"
-    broken.write_text("#!/no-such-autodev-interpreter\n")
-    broken.chmod(0o700)
     overlay=root/"worker-launch.toml"
     config.write_text(f'[agents.codex]\nexecutable = "{broken}"\n')
     try:

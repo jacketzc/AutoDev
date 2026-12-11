@@ -581,6 +581,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		}
 	}
 
+	r.WorkerInput = r.Role == "worker"
 	if r.Role == "reviewer" {
 		r.Prompt = reviewerRequest(dir, r, prior.Run, o.prompt)
 	}
@@ -960,15 +961,10 @@ func failedWorkerLaunch(dir, id string) bool {
 	if !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	// The tree lock rules out a launch still in progress. A Runner
-	// identity alone is not evidence that its native process started.
-	if _, err := os.Stat(filepath.Join(path, "worker-started")); !errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	// The child can publish output even if its Runner was interrupted
-	// immediately after starting it.
-	output, err := os.Stat(filepath.Join(path, "stdout"))
-	return errors.Is(err, os.ErrNotExist) || err == nil && output.Size() == 0
+	// The native process cannot receive its repair prompt before this
+	// receipt. The tree lock rules out a handoff still in progress.
+	_, err = os.Stat(filepath.Join(path, "worker-started"))
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func recoverableWorker(dir string, task Task) (Run, error) {
@@ -979,11 +975,8 @@ func recoverableWorker(dir string, task Task) (Run, error) {
 			r.Round > len(task.Rounds) || !r.Started.After(last.Started) {
 			continue
 		}
-		if r.Round > 0 {
-			round := task.Rounds[r.Round-1]
-			if round.Run == id && round.Kind != "proxy" && failedWorkerLaunch(dir, id) {
-				continue
-			}
+		if r.WorkerInput && failedWorkerLaunch(dir, id) {
+			continue
 		}
 		last = r
 	}

@@ -460,6 +460,24 @@ func readCodexReview(path, expected string, result *Result) {
 	result.ReviewConcern, _ = codexReviewEvidence(path, expected, result.Thread)
 }
 
+// os/exec reads from this pipe only after starting the native process.
+// Record that launch before releasing any of the Worker request to it.
+type workerInput struct {
+	prompt   io.Reader
+	receipt  string
+	recorded bool
+}
+
+func (input *workerInput) Read(p []byte) (int, error) {
+	if !input.recorded {
+		if err := atomicFile(input.receipt, nil); err != nil {
+			return 0, fmt.Errorf("record native Worker launch: %w", err)
+		}
+		input.recorded = true
+	}
+	return input.prompt.Read(p)
+}
+
 func runManagedProcess(dir, path string, s Session, r Run, suffix string, p process, files []*os.File,
 	control <-chan os.Signal, stopping func() bool, result *Result) error {
 	stdout, err := os.OpenFile(filepath.Join(path, "stdout"+suffix), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
@@ -484,6 +502,11 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 	if s.Agent == codexAgent && (r.Role == "worker" || r.Role == "reviewer") {
 		cmd.Stdin = strings.NewReader(r.Prompt)
 	}
+	var input *workerInput
+	if r.WorkerInput {
+		input = &workerInput{prompt: cmd.Stdin, receipt: filepath.Join(path, "worker-started")}
+		cmd.Stdin = input
+	}
 	select {
 	case <-control:
 		result.Stopped = true
@@ -496,11 +519,8 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	result.BeforeLaunch = false
-	if r.Role == "worker" {
-		if err := atomicFile(filepath.Join(path, "worker-started"), nil); err != nil {
-			fmt.Fprintln(os.Stderr, "record native Worker launch:", err)
-		}
+	if input == nil {
+		result.BeforeLaunch = false
 	}
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
@@ -512,6 +532,10 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 	for {
 		select {
 		case err = <-wait:
+			if input != nil {
+				// Wait also joins the stdin copy goroutine.
+				result.BeforeLaunch = !input.recorded
+			}
 			done = true
 			ended = time.Now()
 			result.Exit = cmd.ProcessState.ExitCode()
