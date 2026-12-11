@@ -153,6 +153,7 @@ flowchart TD
 | `autodev --agent codex\|deepseek [path]` | 新建会话并显式选择后端。 |
 | `autodev --approve-for-me [path]` | 以 Codex 原生自动审批审查器启动。 |
 | `autodev status [id]` | 查看会话列表或指定会话的详情。 |
+| `autodev usage [SESSION_ID] [--json]` | 离线查看会话的可观测用量与统计覆盖缺口。 |
 | `autodev resume [id]` | 恢复原 Proxy 线程。 |
 | `autodev resume --recover [id]` | 原生线程无法恢复时，利用留存信息创建替代线程。 |
 | `autodev stop [--cancel \| --abandon] [id]` | 暂停、取消或放弃开发会话，并保留成果。运行中的候选应用可单独停止。 |

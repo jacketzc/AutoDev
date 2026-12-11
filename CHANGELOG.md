@@ -1,5 +1,13 @@
 # Changelog / 更新记录
 
+## Unreleased / 未发布
+
+- Add offline `autodev usage [SESSION_ID] [--json]` reporting for observed native token usage. Reports identify partial coverage and exclude conflicting startup identities.
+- Shorten Worker handoffs and same-thread repair and review requests. Selected run queries report native recovery evidence when a terminal event is missing.
+
+- 新增离线 `autodev usage [SESSION_ID] [--json]`，报告可观测的原生用量，标明覆盖缺口并排除冲突的启动身份。
+- 精简 Worker 交接和同线程返工与复审请求。查询指定 Run 时可查看缺失终态的原生恢复证据。
+
 ## v0.2.0
 
 - Select Codex or DeepSeek Harness when creating a session. Resume retains the selected backend and reads existing Codex sessions.

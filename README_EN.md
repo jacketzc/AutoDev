@@ -153,6 +153,7 @@ Fix rounds count against the same logical task. When a nonzero regular limit is 
 | `autodev --agent codex\|deepseek [path]` | Start a session with the selected backend. |
 | `autodev --approve-for-me [path]` | Start with Codex's native automatic approval reviewer. |
 | `autodev status [id]` | List sessions or inspect a specific session. |
+| `autodev usage [SESSION_ID] [--json]` | Report observed session token usage and coverage gaps offline. |
 | `autodev resume [id]` | Resume the original Proxy thread. |
 | `autodev resume --recover [id]` | Open a replacement thread from retained context when native resume is unavailable. |
 | `autodev stop [--cancel \| --abandon] [id]` | Pause, cancel, or abandon a session while retaining results. Running candidates can be stopped separately. |
