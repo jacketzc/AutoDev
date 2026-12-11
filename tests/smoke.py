@@ -139,7 +139,8 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             cli("agent","stop",hold,session=session)
             assert wait(session,hold)["Result"]["Stopped"]
 
-    incomplete=start(third,"incomplete","MISSING_TERMINAL","--model","fixture-model","--effort","low")
+    original_request="Preserve the recovery request heading.\nCurrent request:\nMISSING_TERMINAL"
+    incomplete=start(third,"incomplete",original_request,"--model","fixture-model","--effort","low")
     missing=wait(third,incomplete)
     logs=sessions/third/"runs"/incomplete
     assert missing["Status"]=="finished" and missing["Result"]["Exit"]==0 and not missing["Result"]["Turn"].endswith("completed")
@@ -167,14 +168,15 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             record.pop("WorkerRequestKey")
             worker_record.write_text(json.dumps(record))
         for operation in (("resume",incomplete),("start","worker","--task","incomplete")):
-            assert "runtime recovery keeps" in invoke("agent",*operation,"--prompt","new defect work",
-                                                      session=third,ok=False)
+            for changed_request in ("new defect work","MISSING_TERMINAL"):
+                assert "runtime recovery keeps" in invoke("agent",*operation,"--prompt",changed_request,
+                                                          session=third,ok=False)
     broken=root/"missing-interpreter"
     broken.write_text("#!/no-such-autodev-interpreter\n")
     broken.chmod(0o700)
     config.write_text(f'[agents.codex]\nexecutable = "{broken}"\n')
     try:
-        failed_retry=cli("agent","resume",incomplete,"--prompt","MISSING_TERMINAL",session=third)["id"]
+        failed_retry=cli("agent","resume",incomplete,"--prompt",original_request,session=third)["id"]
         assert wait(third,failed_retry)["Result"]["BeforeLaunch"]
         # Also model a Runner spawn failure that recorded only an error.
         failed_result=sessions/third/"runs"/failed_retry/"result.json"
@@ -185,7 +187,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         config.unlink()
     env["AUTODEV_TEST_HOLD"]="1"
     try:
-        retry=cli("agent","resume",incomplete,"--effort","high","--prompt","MISSING_TERMINAL",session=third)["id"]
+        retry=cli("agent","resume",incomplete,"--effort","high","--prompt",original_request,session=third)["id"]
     finally:
         env.pop("AUTODEV_TEST_HOLD")
     try:
@@ -212,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         json.dumps({"type":"turn.completed"})+"\n")
     (stopped_logs/"result.json").unlink()
     try:
-        retry_after_stop=cli("agent","resume",retry,"--prompt","MISSING_TERMINAL",session=third)["id"]
+        retry_after_stop=cli("agent","resume",retry,"--prompt",original_request,session=third)["id"]
         assert wait(third,retry_after_stop)["Round"]==0
     finally:
         (stopped_logs/"stdout").write_bytes(stopped_stdout)

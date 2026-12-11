@@ -1000,7 +1000,7 @@ func recoverableWorker(dir, backend string, task Task, current, request string) 
 	if state.Captured != "" || completed && (last.Round > 0 || committed || request != task.Prompt) {
 		return Run{}, errors.New("a completed Worker result requires --fix or --remedy for further Worker repair")
 	}
-	if !sameWorkerRequest(last, task, request) {
+	if !sameWorkerRequest(dir, last, task, request) {
 		return Run{}, errors.New("runtime recovery keeps the previous Worker request; use --fix or --remedy for a new defect repair")
 	}
 	return last, nil
@@ -1024,16 +1024,17 @@ func workerRepairUsage(dir string, task Task) (normal, authorized int, automatic
 	return normal, authorized, automaticRemedy
 }
 
-func sameWorkerRequest(run Run, task Task, request string) bool {
+func sameWorkerRequest(dir string, run Run, task Task, request string) bool {
 	if run.WorkerRequestKey != "" {
 		return run.WorkerRequestKey == hashKey(request)
 	}
-	// Legacy Worker records include the rendered request. A retry may
-	// reuse that request, or the original task text for older records
-	// that do not identify their request.
-	const separator = "\nCurrent request:\n"
-	if strings.Contains(run.Prompt, separator) {
-		return strings.HasSuffix(run.Prompt, separator+request+"\n")
+	// Compare the full rendered request for legacy handoffs. A heading
+	// inside the request itself must not turn its suffix into a retry.
+	_, body, found := strings.Cut(run.Prompt, "\nBase commit: "+run.Base+"\n\n")
+	current, wrapped := strings.CutPrefix(body, "Current worktree HEAD: ")
+	current, _, hasHead := strings.Cut(current, ". Defect repair round: ")
+	if found && wrapped && hasHead {
+		return body == workerRequest(dir, run, task, current, request)+"\n"
 	}
 	return task.Prompt == request
 }
