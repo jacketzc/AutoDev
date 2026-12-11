@@ -206,7 +206,7 @@ func launch(dir string, r Run, env []string, guards ...*os.File) error {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		writeJSON(filepath.Join(path, "result.json"), Result{Exit: -1, Error: err.Error(), Finished: time.Now()})
+		writeJSON(filepath.Join(path, "result.json"), Result{Exit: -1, Error: err.Error(), BeforeLaunch: r.WorkerInput, Finished: time.Now()})
 		return err
 	}
 	return cmd.Process.Release()

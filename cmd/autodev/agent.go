@@ -624,7 +624,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 				}
 				r.Round = len(task.Rounds)
 			} else {
-				last, err := recoverableWorker(dir, task)
+				last, err := recoverableWorker(dir, task, o.prompt)
 				if err != nil {
 					return err
 				}
@@ -952,22 +952,13 @@ func failedWorkerLaunch(dir, id string) bool {
 	if id == "" {
 		return false // Legacy round without a run link.
 	}
-	path := runDir(dir, id)
-	var result Result
-	err := readJSON(filepath.Join(path, "result.json"), &result)
-	if err == nil {
-		return result.BeforeLaunch
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return false
-	}
 	// The native process cannot receive its repair prompt before this
 	// receipt. The tree lock rules out a handoff still in progress.
-	_, err = os.Stat(filepath.Join(path, "worker-started"))
+	_, err := os.Stat(filepath.Join(runDir(dir, id), "worker-started"))
 	return errors.Is(err, os.ErrNotExist)
 }
 
-func recoverableWorker(dir string, task Task) (Run, error) {
+func recoverableWorker(dir string, task Task, request string) (Run, error) {
 	var last Run
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
@@ -989,7 +980,10 @@ func recoverableWorker(dir string, task Task) (Run, error) {
 	}
 	result := state.Result
 	completed := result != nil && successfulTurn(*result)
-	if state.Captured != "" || completed && (last.Round > 0 || result.Head != "" && result.Head != last.Base) {
+	// An initial uncommitted draft may continue under the original task
+	// request. A new instruction after a completed turn is a repair.
+	if state.Captured != "" || completed && (last.Round > 0 || result.Head != "" && result.Head != last.Base ||
+		request != task.Prompt) {
 		return Run{}, errors.New("a completed Worker result requires --fix or --remedy for further Worker repair")
 	}
 	return last, nil

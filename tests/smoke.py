@@ -158,6 +158,11 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     try:
         failed_retry=cli("agent","resume",incomplete,"--prompt","launch failure",session=third)["id"]
         assert wait(third,failed_retry)["Result"]["BeforeLaunch"]
+        # Also model a Runner spawn failure that recorded only an error.
+        failed_result=sessions/third/"runs"/failed_retry/"result.json"
+        evidence=json.loads(failed_result.read_text())
+        evidence.pop("BeforeLaunch")
+        failed_result.write_text(json.dumps(evidence))
     finally:
         config.unlink()
     retry=cli("agent","resume",incomplete,"--effort","high","--prompt","RECOVERED_HOLD",session=third)["id"]
@@ -626,6 +631,9 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
 
     draft_run = start(first, "attached-draft", "NO_COMMIT", "--repo", repo_id)
     draft_tree = Path(wait(first, draft_run)["Tree"])
+    for operation in [("start","worker","--task","attached-draft"),("resume",draft_run)]:
+        assert "--fix or --remedy" in invoke("agent",*operation,"--prompt","change draft approach",
+                                             session=first,ok=False)
     replacement = wait(first, start(first, "attached-draft", "NO_COMMIT"))
     assert replacement["Repo"] == repo_id and replacement["Tree"] == str(draft_tree)
     assert (draft_tree/"attached-draft.txt").exists()
