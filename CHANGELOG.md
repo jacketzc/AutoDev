@@ -1,6 +1,12 @@
 # Changelog / 更新记录
 
-## Unreleased / 未发布
+## v0.2.1 Pre-release / 预发布
+
+- Start a Proxy in an ordinary directory and attach committed Git repositories as needed. Sessions started without a repository have no primary repository.
+- Support session-scoped repositories and cleanup of idle Worker worktrees. Improve Worker recovery and repair handoffs.
+
+- 支持从普通目录启动 Proxy，再按需关联已有有效提交的 Git 仓库。从普通目录启动的会话没有主仓库。
+- 支持会话级多仓库和空闲 Worker 工作树清理，改进 Worker 恢复和返工交接。
 
 - Add offline `autodev usage [SESSION_ID] [--json]` reporting for observed native token usage. Reports identify partial coverage and exclude conflicting startup identities.
 - Shorten Worker handoffs and same-thread repair and review requests. Selected run queries report native recovery evidence when a terminal event is missing.
