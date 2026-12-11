@@ -240,6 +240,51 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert cli("clean","--apply",first)
     assert not (sessions/first/"trees/feature").exists() and (sessions/second/"trees/other").exists()
 
+    # Force cleanup discards local files while preserving Git refs and history.
+    cleanup=new()
+    unfinished=start(cleanup,"unfinished","UNINTEGRATED")
+    finished=wait(cleanup,unfinished)
+    draft=Path(finished["Tree"])
+    branch=f"refs/heads/autodev/{cleanup}/unfinished"
+    git("config","core.excludesFile",str(root/"excludes"))
+    (root/"excludes").write_text("build-cache/\n")
+    (draft/"build-cache").mkdir()
+    (draft/"build-cache/cache").write_text("ignored build output")
+    (draft/"local-note").write_text("untracked")
+    (draft/"README").write_text("tracked change")
+    (draft/"user-link").symlink_to(repo/"untracked")
+    assert "build-cache/cache" in git("ls-files","--others","--ignored","--exclude-standard",cwd=draft)
+    assert cli("clean","--apply",cleanup)[0]["Outcome"]=="retained"
+    assert cli("forceclean",cleanup,cwd=draft)[0]["Outcome"]=="retained"
+
+    foreign=sessions/cleanup/"trees/foreign"
+    git("worktree","add","-b","foreign",str(foreign),"HEAD")
+    (foreign/"draft").write_text("outside managed branch")
+    git("worktree","lock",str(draft))
+    running=start(cleanup,"active","HOLD")
+    try:
+        retained={entry["Task"]: entry for entry in cli("forceclean",cleanup)}
+        assert retained["active"]["Outcome"]=="retained" and "in use" in retained["active"]["Reason"]
+        assert retained["unfinished"]["Outcome"]=="retained" and "locked" in retained["unfinished"]["Reason"]
+        assert retained["foreign"]["Outcome"]=="retained" and (foreign/"draft").exists()
+        assert cli("agent","status",running,session=cleanup)["execution"]["Status"] in {"starting","running"}
+    finally:
+        cli("agent","stop",running,session=cleanup)
+        assert wait(cleanup,running)["Result"]["Stopped"]
+
+    git("worktree","unlock",str(draft))
+    state=(sessions/cleanup/"state.json").read_bytes()
+    assert {entry["Task"] for entry in cli("forceclean",session=cleanup) if entry["Outcome"]=="removed"}=={"active","unfinished"}
+    assert not draft.exists() and str(draft) not in git("worktree","list","--porcelain")
+    assert git("rev-parse",branch)==finished["Result"]["Head"]
+    assert (sessions/cleanup/"state.json").read_bytes()==state
+    assert wait(cleanup,unfinished)==finished
+    assert [entry["Task"] for entry in cli("forceclean",cleanup)]==["foreign"]
+    git("worktree","remove","--force",str(foreign))
+    assert not cli("forceclean",cleanup)
+    assert (sessions/second/"trees/other").exists()
+    assert (repo/"README").read_text()=="user draft\n" and (repo/"untracked").read_text()=="user asset\n"
+
     # Exercise a real Git merge conflict without rolling back either version.
     one=start(second,"one","CONFLICT_A")
     two=start(second,"two","CONFLICT_B")

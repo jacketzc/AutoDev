@@ -26,6 +26,7 @@ Integrate: ["git","integrate","--from","WORKER_RUN","--review","REVIEWER_RUN"].
 Run project checks or a preview: ["preview","start","--source","--","COMMAND","ARG"], then ["preview","status","PREVIEW_RUN"].
 When a session note is needed, use ["session","record","--kind","KIND","--text","TEXT"]. Kinds: requirement, disposition, acceptance, delivery, pause, complete. Acceptance and delivery require --commit COMMIT and explicit Human authorization of the exact scope.
 Count a direct Proxy defect repair with the following command. Worker --fix and --remedy already count their own rounds: ["session","round","--task","NAME"].
+Inspect cleanup with ["clean"], remove eligible worktrees with ["clean","--apply"], or run ["forceclean"] for this session only when Human explicitly requests forced cleanup.
 Other commands: agent status [RUN], agent stop RUN, preview stop RUN, preview restart RUN.
 Read-only help, status, wait, and result ordinarily need no approval. Native approval handles mutations, including starting Workers and Reviewers.`
 
@@ -38,10 +39,16 @@ function helpRequest(args) {
 
 function requiresApproval(args) {
   if (helpRequest(args)) return false
-  if (!Array.isArray(args) || args.length < 2 || args.length > 256 ||
+  if (!Array.isArray(args) || args.length > 256 ||
       args.some(value => typeof value !== 'string' || value.includes('\0')) ||
-      Buffer.byteLength(JSON.stringify(args)) > 96 * 1024 || !Object.hasOwn(commands, args[0]) ||
-      !Object.hasOwn(commands[args[0]], args[1])) return undefined
+      Buffer.byteLength(JSON.stringify(args)) > 96 * 1024) return undefined
+  if (args[0] === 'clean') {
+    if (args.length === 1) return false
+    if (args.length === 2 && args[1] === '--apply') return true
+    return undefined
+  }
+  if (args[0] === 'forceclean' && args.length === 1) return true
+  if (!Object.hasOwn(commands, args[0]) || !Object.hasOwn(commands[args[0]], args[1])) return undefined
   return commands[args[0]][args[1]]
 }
 
@@ -201,7 +208,7 @@ export async function apply(ctx, config) {
     asked.add(exec)
     if (!requiresApproval(exec.arguments.args)) return preceding
     const [command, operation] = exec.arguments.args
-    return { kind: 'ask', reason: `Allow the bound AutoDev Proxy to run ${command} ${operation} once? Review this tool call's arguments before approving.` }
+    return { kind: 'ask', reason: `Allow the bound AutoDev Proxy to run ${[command, operation].filter(Boolean).join(' ')} once? Review this tool call's arguments before approving.` }
   }, { global: true })
 
   ctx.tools.guard(exec => {

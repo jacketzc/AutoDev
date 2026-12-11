@@ -155,6 +155,7 @@ flowchart TD
 | `autodev stop [--cancel \| --abandon] [id]` | 暂停、取消或放弃开发会话，并保留成果。运行中的候选应用可单独停止。 |
 | `autodev relocate ID PATH` | 重新关联已移动的 Git 仓库。 |
 | `autodev clean [--apply] [id]` | 查看可清理的 Worker 工作树。添加 `--apply` 执行清理。 |
+| `autodev forceclean [id]` | 直接删除空闲的 Worker 工作树，丢弃其中未提交、未跟踪及 ignored 内容，也可删除尚未集成的工作树。保留分支、提交和会话记录。 |
 | `autodev config [--edit]` | 显示有效配置，或打开用户配置文件编辑。 |
 | `autodev tools` | 查看供 Proxy 使用的命令。 |
 

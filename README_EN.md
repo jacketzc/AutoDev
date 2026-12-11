@@ -155,6 +155,7 @@ Fix rounds count against the same logical task. When a nonzero regular limit is 
 | `autodev stop [--cancel \| --abandon] [id]` | Pause, cancel, or abandon a session while retaining results. Running candidates can be stopped separately. |
 | `autodev relocate ID PATH` | Reconnect a repository that has moved. |
 | `autodev clean [--apply] [id]` | List Worker worktrees eligible for cleanup. Add `--apply` to remove them. |
+| `autodev forceclean [id]` | Remove idle Worker worktrees immediately, including unintegrated ones. Discards local changes and untracked and ignored files. Keeps branches, commits, and session records. |
 | `autodev config [--edit]` | Show effective settings or open the user configuration for editing. |
 | `autodev tools` | List commands used by the Proxy. |
 

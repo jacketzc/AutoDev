@@ -25,6 +25,7 @@ Worker 和 Reviewer 通过官方 `dsh headless` 运行，分别使用原生 work
 - 会话 JSON 使用原子替换和备份。原生会话无法恢复时，`autodev resume --recover [ID]` 以任务、实际 Git 状态和已保存记录在原后端开启新原生会话。
 - 移动仓库后，用 `autodev relocate ID PATH` 将已有会话重新关联到含其原 Worktree 注册信息的仓库。
 - `autodev clean` 检查可清理的 Worker Worktree，`--apply` 才执行删除。有运行实例、未集成结果、未提交或 ignored 文件的 Worktree 保留。可达分支和结果引用保留。
+- `autodev forceclean [id]` 复用 `clean` 的会话定位，直接删除目标会话中空闲的 Worker Worktree，包括尚未集成的工作树及其中未提交、未跟踪和 ignored 内容。保留正在使用、被 Git 锁定或归属校验失败的工作树，以及已有分支、提交、会话记录和报告。Proxy 仅在 Human 明确要求时使用 `forceclean`，并遵循 Backend 原生权限。
 
 ## 候选软件、桌面与配置
 
