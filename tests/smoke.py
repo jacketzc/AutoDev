@@ -194,6 +194,109 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     wait(third,unrelated)
     cli("git","integrate","--from",unrelated,"--reason","independent verified fixture",session=third)
 
+    for operation in [("resume", limited), ("start", "worker", "--task", "limited")]:
+        assert "--fix or --remedy" in invoke("agent",*operation,"--prompt","bypass",
+                                             session=third,ok=False)
+    defective_review=cli("agent","start","reviewer","--for",limited,"--prompt","KNOWN_DEFECT",
+                         session=third)["id"]
+    old_review=wait(third,defective_review)
+    assert old_review["Result"]["Review"]["Verdict"]=="CHANGES_REQUIRED"
+
+    env["AUTODEV_ROLE"]="proxy"
+    try:
+        assert "maintainer command" in invoke("session","grant-remedy",third,"--task","limited",
+                                              ok=False)
+    finally:
+        env.pop("AUTODEV_ROLE")
+    cli("session","grant-remedy",third,"--task","limited","--count","2")
+
+    # LookPath succeeds, but the Runner cannot start the native executable.
+    broken=root/"missing-interpreter"
+    broken.write_text("#!/no-such-autodev-interpreter\n")
+    broken.chmod(0o700)
+    overlay=root/"worker-launch.toml"
+    config.write_text(f'[agents.codex]\nexecutable = "{broken}"\n')
+    try:
+        failed=cli("agent","start","worker","--task","limited","--remedy","authorized approach",
+                   "--prompt","launch failure",session=third)["id"]
+        assert wait(third,failed)["Result"]["BeforeLaunch"]
+    finally:
+        config.unlink()
+    for i in range(2):
+        limited=cli("agent","resume",limited,"--remedy",f"authorized approach {i}",
+                    "--prompt",f"AUTHORIZED_{i}",session=third)["id"]
+        assert wait(third,limited)["Result"]["Exit"]==0
+        invoke("resume",third)
+    assert "no maintainer grant remains" in invoke("agent","resume",limited,"--remedy","extra",
+                                                  "--prompt","blocked",session=third,ok=False)
+    assert "prior candidate failed review" in invoke("git","integrate","--from",limited,
+                                                      "--reason","bypass",session=third,ok=False)
+
+    # Another grant uses the same task and retains both the grant and repair histories.
+    cli("session","grant-remedy",third,"--task","limited")
+    limited=cli("agent","start","worker","--task","limited","--remedy","renewed authorization",
+                "--prompt","RENEWED",session=third)["id"]
+    wait(third,limited)
+    assert "no maintainer grant remains" in invoke("agent","resume",limited,"--remedy","extra",
+                                                  "--prompt","blocked",session=third,ok=False)
+    limited_task=sessions/third/"tasks/limited.json"
+    history=json.loads(limited_task.read_text())
+    assert history["RemedyGrants"]==[2,1]
+    assert [r.get("Kind") for r in history["Rounds"]]==[None,None,None]+["authorized"]*4
+    assert wait(third,defective_review)==old_review
+
+    # Take over after the budget is exhausted, including after a Proxy resume.
+    hold_review=cli("agent","start","reviewer","--for",limited,"--prompt","HOLD",session=third)["id"]
+    try:
+        assert "resource_busy" in invoke("session","round","--task","limited",session=third,ok=False)
+    finally:
+        cli("agent","stop",hold_review,session=third)
+        wait(third,hold_review)
+    def proxy_repair(session, task, source):
+        reservation=cli("session","round","--task",task,session=session)
+        invoke("resume",session)
+        assert cli("session","round","--task",task,session=session)==reservation
+        assert "Proxy repair in progress" in invoke("agent","start","worker","--task",task,
+                                                   "--remedy","attempt","--prompt","blocked",
+                                                   session=session,ok=False)
+        assert "Proxy repair in progress" in invoke("agent","start","reviewer","--for",source,
+                                                   "--prompt","blocked",session=session,ok=False)
+        source_state=wait(session,source)
+        worker_tree=Path(source_state["Tree"])
+        (worker_tree/f"{task}.txt").write_text("PROXY FIX\n")
+        git("add",f"{task}.txt",cwd=worker_tree)
+        git("commit","-m","Proxy fix",cwd=worker_tree)
+        repaired=cli("agent","capture",source,"--proxy-repair",session=session)
+        assert repaired["id"]==reservation["Run"]
+        assert wait(session,repaired["id"])["Captured"]==git("rev-parse","HEAD",cwd=worker_tree)
+        assert wait(session,source)==source_state
+        return repaired["id"]
+
+    proxy_fixed=proxy_repair(third,"limited",limited)
+    assert "prior candidate failed review" in invoke("git","integrate","--from",proxy_fixed,
+                                                      "--reason","bypass",session=third,ok=False)
+    reviewed=cli("agent","resume",defective_review,"--for",proxy_fixed,"--prompt","verify repair",
+                 session=third)["id"]
+    assert wait(third,reviewed)["Result"]["Review"]["Verdict"]=="PASS"
+    cli("git","integrate","--from",proxy_fixed,"--review",reviewed,session=third)
+    assert wait(third,defective_review)==old_review
+
+    overlay.write_text("max_review_retries = 0\n")
+    env["AUTODEV_CONFIG_FILE"]=str(overlay)
+    try:
+        zero=start(third,"zero","DEFECT")
+        wait(third,zero)
+        for flag in [("--fix",),("--remedy","automatic")]:
+            assert "disabled" in invoke("agent","resume",zero,*flag,"--prompt","blocked",
+                                         session=third,ok=False)
+        zero=proxy_repair(third,"zero",zero)
+        cli("session","grant-remedy",third,"--task","zero")
+        zero=cli("agent","start","worker","--task","zero","--remedy","explicitly granted",
+                 "--prompt","ZERO_FIXED",session=third)["id"]
+        assert wait(third,zero)["Result"]["Exit"]==0
+    finally:
+        env.pop("AUTODEV_CONFIG_FILE")
+
     worker=start(first,"feature","INCORRECT")
     assert wait(first,worker)["Result"]["Turn"]=="turn.completed"
     bad=cli("agent","start","reviewer","--for",worker,"--prompt","KNOWN_DEFECT",session=first)["id"]

@@ -30,7 +30,9 @@ Use agent wait, status and result to locate the exact version, native handoff an
 
 Give new agents the task, constraints and evidence. Resume a Worker on the same task with the current defect or requirement and relevant regression evidence. Retarget a Reviewer to the corrected Worker run with open findings, then verify the repair diff and ask for a fresh verdict. If the exact native thread is unavailable, start a replacement with existing work and unresolved findings.
 
-Count only code repairs with --fix, --remedy or session round. After a runtime or format fault, confirm the run is inactive and check native identity, permissions and logs before retrying. A wait timeout does not stop a run. Pause work if recovery fails.
+Use --fix or --remedy for Worker code repairs on the same logical task. Never bypass its limit with a renamed task, replacement Worker, different thread, or omitted repair flag. Additional Worker remedies require a grant from the maintainer terminal; never grant yourself attempts. If Worker repair stops, you may take over directly at any limit. Use session round --task NAME to reserve the idle Worker tree, reuse its work, commit with native Git, and record the exact commit with agent capture WORKER_RUN --proxy-repair. Use the returned run for independent review and integration. A repaired candidate for a task that previously failed independent review requires a fresh passing review of the exact candidate. Continue independent tasks and report any unfinished required work.
+
+After a runtime or format fault, confirm the run is inactive and check native identity, permissions and logs before retrying. A wait timeout does not stop a run. Pause the affected task if recovery fails.
 
 Integrate incrementally and verify cross-task changes together. Run project checks and retain full logs, exit status, failures and gaps. For artifact checks, record the source commit, artifact path and digest, and test evidence. Keep the acceptance candidate stable. Record acceptance and delivery separately for the exact scope and version when explicitly authorized.`
 

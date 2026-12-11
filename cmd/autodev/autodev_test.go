@@ -43,24 +43,24 @@ func TestConfigLayering(t *testing.T) {
 
 func TestRounds(t *testing.T) {
 	var task Task
-	if nextRound(&task, 0, "") == nil || nextRound(&task, 0, "new cause") == nil {
+	if nextRound("", &task, 0, "", "") == nil || nextRound("", &task, 0, "new cause", "") == nil {
 		t.Fatal("disabled rounds accepted")
 	}
-	if nextRound(&task, 2, "premature remedy") == nil {
+	if nextRound("", &task, 2, "premature remedy", "") == nil {
 		t.Fatal("premature remedy accepted")
 	}
 	for i := 0; i < 2; i++ {
-		if err := nextRound(&task, 2, ""); err != nil {
+		if err := nextRound("", &task, 2, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if nextRound(&task, 2, "") == nil {
+	if nextRound("", &task, 2, "", "") == nil {
 		t.Fatal("exhausted regular round accepted")
 	}
-	if err := nextRound(&task, 2, "alternative implementation"); err != nil {
+	if err := nextRound("", &task, 2, "alternative implementation", ""); err != nil {
 		t.Fatal(err)
 	}
-	if nextRound(&task, 2, "another remedy") == nil || len(task.Rounds) != 3 || !task.Rounds[2].Remedy {
+	if nextRound("", &task, 2, "another remedy", "") == nil || len(task.Rounds) != 3 || !task.Rounds[2].Remedy {
 		t.Fatal(task.Rounds)
 	}
 }

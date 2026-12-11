@@ -512,6 +512,18 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		return fmt.Errorf("worktree: %w", err)
 	}
 	defer tree.Close()
+	if r.From != "" || r.Role == "worker" {
+		var task Task
+		err := readJSON(taskPath(dir, r.Task), &task)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if _, pending, err := pendingProxyRound(dir, task); err != nil {
+			return err
+		} else if pending {
+			return errors.New("Proxy repair in progress; capture the repair before starting an agent on this worktree")
+		}
+	}
 	limit, maximum := c.Workers, global.Workers
 	if r.Role == "reviewer" {
 		limit, maximum = c.Reviewers, global.Reviewers
@@ -606,12 +618,19 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			}
 			before = task
 			if o.fix || o.remedy != "" {
-				if err := nextRound(&task, c.Retries, o.remedy); err != nil {
+				if err := nextRound(dir, &task, c.Retries, o.remedy, r.ID); err != nil {
 					return err
 				}
 				r.Round = len(task.Rounds)
-			} else if r.Round == 0 {
-				r.Round = len(task.Rounds)
+			} else {
+				last, err := recoverableWorker(dir, task)
+				if err != nil {
+					return err
+				}
+				if operation == "resume" && (last.ID == "" || last.ID != key) {
+					return errors.New("resume the latest interrupted Worker run, or use --fix or --remedy for code repair")
+				}
+				r.Round = last.Round
 			}
 			r.Prompt = workerRequest(dir, r, task, workerHead, o.prompt)
 			if err := writeJSON(path, task); err != nil {
@@ -754,6 +773,7 @@ func captureWorker(dir string, s Session, args []string) error {
 	}
 	f := flags("capture")
 	message := f.String("commit-message", "", "")
+	proxyRepair := f.Bool("proxy-repair", false, "")
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -783,6 +803,23 @@ func captureWorker(dir string, s Session, args []string) error {
 	target, err := head(r.Tree)
 	if err != nil {
 		return err
+	}
+	var task Task
+	if err := readJSON(taskPath(dir, r.Task), &task); err != nil {
+		return err
+	}
+	round, pending, err := pendingProxyRound(dir, task)
+	if err != nil {
+		return err
+	}
+	if *proxyRepair {
+		if !pending || len(paths) != 0 {
+			return errors.New("record a Proxy round first and capture its clean, committed worktree")
+		}
+		return captureProxyRepair(dir, s, r, round, target)
+	}
+	if pending {
+		return errors.New("use agent capture RUN --proxy-repair to record the pending repair")
 	}
 	path := filepath.Join(runDir(dir, r.ID), "captured.json")
 	var existing string
@@ -866,26 +903,153 @@ func workerResult(dir string, s Session, r Run, state RunStatus) (string, error)
 	return current, nil
 }
 
-func nextRound(t *Task, max int, remedy string) error {
-	if max == 0 {
-		return errors.New("automatic defect repair is disabled")
+func pendingProxyRound(dir string, task Task) (Round, bool, error) {
+	if len(task.Rounds) == 0 {
+		return Round{}, false, nil
 	}
-	for _, round := range t.Rounds {
-		if round.Remedy {
-			return errors.New("the extra remedy has already been used")
+	round := task.Rounds[len(task.Rounds)-1]
+	if round.Kind != "proxy" {
+		return Round{}, false, nil
+	}
+	_, err := loadRun(dir, round.Run)
+	if errors.Is(err, os.ErrNotExist) {
+		return round, true, nil
+	}
+	return round, false, err
+}
+
+func captureProxyRepair(dir string, s Session, source Run, round Round, target string) error {
+	if err := cleanTree(source.Tree); err != nil {
+		return err
+	}
+	if target == source.Base || !ancestor(source.Tree, source.Base, target) {
+		return errors.New("no descendant commit on the worker baseline")
+	}
+	r := Run{ID: round.Run, Role: "worker", Task: source.Task, Repo: source.Repo, Tree: source.Tree,
+		Base: source.Base, Head: target, From: source.ID, Round: round.Number, Started: time.Now()}
+	if err := retain(r.Tree, s.ID, r.ID, target); err != nil {
+		return err
+	}
+	path := runDir(dir, r.ID)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(path, "captured.json"), target); err != nil {
+		return err
+	}
+	// Publish the handoff last. Until then, the Proxy still owns the task tree.
+	if err := writeJSON(filepath.Join(path, "run.json"), r); err != nil {
+		return err
+	}
+	return emit(map[string]string{"id": r.ID, "captured": target})
+}
+
+func failedWorkerLaunch(dir, id string) bool {
+	var result Result
+	return id != "" && readJSON(filepath.Join(runDir(dir, id), "result.json"), &result) == nil && result.BeforeLaunch
+}
+
+func recoverableWorker(dir string, task Task) (Run, error) {
+	var last Run
+	for _, id := range subdirs(filepath.Join(dir, "runs")) {
+		r, err := loadRun(dir, id)
+		if err == nil && r.Role == "worker" && r.Task == task.ID && r.Repo == task.Repo &&
+			r.Round <= len(task.Rounds) && r.Started.After(last.Started) && !failedWorkerLaunch(dir, id) {
+			last = r
 		}
 	}
-	if remedy != "" && len(t.Rounds) < max {
-		return errors.New("normal defect rounds are still available")
+	if last.ID == "" {
+		return last, nil
 	}
-	if remedy == "" && len(t.Rounds) >= max {
-		return errors.New("normal defect rounds exhausted")
+	state, err := runStatus(dir, last)
+	if err != nil {
+		return Run{}, err
 	}
-	if remedy != "" && strings.TrimSpace(remedy) == "" {
+	if state.Captured != "" || state.Result != nil && successfulTurn(*state.Result) {
+		return Run{}, errors.New("a completed Worker result requires --fix or --remedy for further Worker repair")
+	}
+	return last, nil
+}
+
+func nextRound(dir string, t *Task, max int, remedy, run string) error {
+	normal, used, automaticRemedy := 0, 0, false
+	for _, round := range t.Rounds {
+		if round.Kind == "proxy" || failedWorkerLaunch(dir, round.Run) {
+			continue
+		}
+		switch {
+		case round.Kind == "authorized":
+			used++
+		case round.Remedy:
+			automaticRemedy = true
+		default:
+			normal++
+		}
+	}
+
+	kind := ""
+	switch {
+	case remedy == "":
+		if max == 0 {
+			return errors.New("automatic defect repair is disabled")
+		}
+		if automaticRemedy || normal >= max {
+			return errors.New("normal defect rounds exhausted")
+		}
+	case strings.TrimSpace(remedy) == "":
 		return errors.New("describe the new remedy")
+	case max > 0 && !automaticRemedy && normal < max:
+		return errors.New("normal defect rounds are still available")
+	case max > 0 && !automaticRemedy:
+		// Keep the existing single automatic remedy before using grants.
+	default:
+		for _, count := range t.RemedyGrants {
+			used -= count
+			if used < 0 {
+				break
+			}
+		}
+		if used >= 0 {
+			if automaticRemedy {
+				return errors.New("the extra remedy has already been used; no maintainer grant remains")
+			}
+			return errors.New("automatic defect repair is disabled; no maintainer grant remains")
+		}
+		kind = "authorized"
 	}
-	t.Rounds = append(t.Rounds, Round{Number: len(t.Rounds) + 1, Remedy: remedy != "", Reason: remedy})
+	t.Rounds = append(t.Rounds, Round{Number: len(t.Rounds) + 1, Remedy: remedy != "", Reason: remedy, Kind: kind, Run: run})
 	return nil
+}
+
+func grantRemedy(args []string) error {
+	if os.Getenv("AUTODEV_ROLE") != "" || len(args) < 1 {
+		return errors.New("maintainer command: autodev session grant-remedy SESSION_ID --task NAME [--count N]")
+	}
+	f := flags("grant-remedy")
+	task := f.String("task", "", "")
+	count := f.Int("count", 1, "")
+	if err := f.Parse(args[1:]); err != nil {
+		return err
+	}
+	if f.NArg() != 0 || !identifier.MatchString(*task) || *count < 1 {
+		return errors.New("provide an existing --task and a positive --count")
+	}
+	dir, _, err := sessionID(args[0])
+	if err != nil {
+		return err
+	}
+	return withState(dir, func() error {
+		path := taskPath(dir, *task)
+		var t Task
+		if err := readJSON(path, &t); err != nil {
+			return err
+		}
+		t.RemedyGrants = append(t.RemedyGrants, *count)
+		if err := writeJSON(path, t); err != nil {
+			return err
+		}
+		return emit(map[string]any{"task": *task, "granted": *count})
+	})
 }
 
 func sessionCommand(dir string, s Session, args []string) error {
@@ -997,27 +1161,34 @@ func sessionCommand(dir string, s Session, args []string) error {
 		if !identifier.MatchString(*task) {
 			return errors.New("invalid task ID")
 		}
+		tree := workerTree(dir, *task)
+		guard, err := treeLock(tree)
+		if err != nil {
+			return fmt.Errorf("worktree: %w", err)
+		}
+		defer guard.Close()
 		return withState(dir, func() error {
 			var t Task
 			path := taskPath(dir, *task)
 			if err := readJSON(path, &t); err != nil {
 				return err
 			}
-			project, err := s.repository(t.Repo)
+			r := Run{Role: "worker", Task: *task, Tree: tree, Repo: t.Repo}
+			if err := verifyRunTree(dir, s, r); err != nil {
+				return err
+			}
+			round, pending, err := pendingProxyRound(dir, t)
 			if err != nil {
 				return err
 			}
-			c, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
-			if err != nil {
-				return err
+			if !pending {
+				round = Round{Number: len(t.Rounds) + 1, Kind: "proxy", Reason: *remedy, Run: newID()}
+				t.Rounds = append(t.Rounds, round)
+				if err := writeJSON(path, t); err != nil {
+					return err
+				}
 			}
-			if err := nextRound(&t, c.Retries, *remedy); err != nil {
-				return err
-			}
-			if err := writeJSON(path, t); err != nil {
-				return err
-			}
-			return emit(t.Rounds[len(t.Rounds)-1])
+			return emit(round)
 		})
 	default:
 		return errors.New("unknown session operation")

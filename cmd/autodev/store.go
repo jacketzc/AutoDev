@@ -73,12 +73,15 @@ type Round struct {
 	Number int
 	Remedy bool
 	Reason string
+	Kind   string `json:",omitempty"`
+	Run    string `json:",omitempty"`
 }
 
 type Task struct {
-	ID, Prompt string
-	Repo       string `json:",omitempty"`
-	Rounds     []Round
+	ID, Prompt   string
+	Repo         string `json:",omitempty"`
+	Rounds       []Round
+	RemedyGrants []int `json:",omitempty"`
 }
 
 type Run struct {
@@ -94,6 +97,7 @@ type Run struct {
 }
 
 type Result struct {
+	BeforeLaunch            bool   `json:",omitempty"`
 	FormatIssue             string `json:",omitempty"`
 	FormatRepairExit        *int   `json:",omitempty"`
 	FormatRepairTreeChecked bool   `json:",omitempty"`

@@ -141,7 +141,7 @@ flowchart TD
 
 The integration worktree starts at the target project's HEAD, with uncommitted changes left in the original checkout. The Proxy schedules parallel work around dependencies and picks an appropriate integration baseline for dependent tasks. It typically resumes the original Worker for a fix and the original Reviewer to check the corrected commit. Integration uses Git cherry-pick and preserves Git's conflict state for resolution.
 
-Fix rounds count against the same logical task. When a nonzero regular limit is exhausted, one additional attempt requires an explicit new approach. Setting the limit to `0` disables automatic fixes and the extra attempt. The Proxy can pause an affected task and still integrate independent work that meets its dependency and verification requirements.
+Worker repair limits apply per logical task. After a nonzero regular limit is exhausted, one automatic remedy is available with a new approach. A limit of `0` disables both automatic allowances. A maintainer can run `autodev session grant-remedy SESSION_ID --task NAME [--count N]` in their terminal to grant additional remedies. The count defaults to one, and grants can be repeated. The Proxy can take over the idle Worker tree without using Worker allowances. If an earlier candidate failed independent review, the repaired commit needs a fresh passing independent review. Independent tasks can still proceed when another task exhausts its allowance.
 
 ## Common commands
 

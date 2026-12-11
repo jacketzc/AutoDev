@@ -28,6 +28,8 @@ const usage = `AutoDev v` + version + `
   autodev clean [--apply] [id]    inspect or remove safely integrated worktrees
   autodev forceclean [id]         remove idle Worker worktrees, discarding local changes
   autodev config [--edit]        show effective TOML or edit the user file
+  autodev session grant-remedy SESSION_ID --task NAME [--count N]
+                                   grant extra repair attempts from the maintainer terminal
   autodev tools                   describe Proxy commands
   autodev --version
 Use --approve-for-me as a prefix to use native Codex automatic approval review.
@@ -49,7 +51,8 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   git integrate --from WORKER_RUN [--review REVIEW_RUN | --reason EVIDENCE]
   git integrate --from WORKER_RUN ... [--resolved COMMIT | --retry]
   session record --kind requirement|disposition|acceptance|delivery|pause|complete --text TEXT [--task NAME] [--run RUN] [--commit COMMIT]
-  session round --task NAME [--remedy REASON]   count an actual Proxy defect-fix round
+  session round --task NAME [--remedy REASON]   reserve the Worker worktree for Proxy repair
+  agent capture WORKER_RUN --proxy-repair       record the committed Proxy repair as a new result
   preview start [--source | --artifact] -- COMMAND ARGS...
   preview status [RUN]
   preview stop RUN
@@ -198,6 +201,9 @@ func dispatch(args []string) error {
 		}
 		return clean(dir, s, apply || force, force)
 	case "repo", "agent", "git", "preview", "session", "desktop":
+		if args[0] == "session" && len(args) > 1 && args[1] == "grant-remedy" {
+			return grantRemedy(args[2:])
+		}
 		dir, s, err := internalContext()
 		if err != nil {
 			return err

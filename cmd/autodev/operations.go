@@ -41,6 +41,15 @@ func integrateCommand(dir string, s Session, args []string) error {
 		return fmt.Errorf("worker worktree: %w", err)
 	}
 	defer worker.Close()
+	var task Task
+	if err := readJSON(taskPath(dir, r.Task), &task); err != nil {
+		return err
+	}
+	if _, pending, err := pendingProxyRound(dir, task); err != nil {
+		return err
+	} else if pending {
+		return errors.New("capture the pending Proxy repair before integration")
+	}
 	tree := repoTree(dir, r.Repo)
 	integrationGuard, err := treeLock(tree)
 	if err != nil {
@@ -126,18 +135,32 @@ func integrateCommand(dir string, s Session, args []string) error {
 
 func reviewDecision(dir, backend string, worker Run, target, reviewID, reason string) error {
 	var blocking []RunStatus
-	var latestValid time.Time
+	var latestValid, priorFailure time.Time
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
 		if err != nil {
 			continue
 		}
-		if r.Role != "reviewer" || r.Repo != worker.Repo || r.Head != target || r.Base != worker.Base || r.Task != worker.Task {
+		if r.Role != "reviewer" || r.Repo != worker.Repo || r.Task != worker.Task {
 			continue
 		}
 		state, err := runStatus(dir, r)
 		if err != nil {
 			return err
+		}
+		if r.Head != target || r.Base != worker.Base {
+			if !active(state) && (state.Result != nil && state.Result.Review != nil &&
+				(state.Result.Review.Verdict != "PASS" && state.Result.Review.Verdict != "PASS_WITH_NOTES") ||
+				!usableReview(dir, backend, state) && reviewEvidenceBlocks(dir, backend, state, nil)) {
+				failedAt := r.Started
+				if state.Result != nil && state.Result.Finished.After(failedAt) {
+					failedAt = state.Result.Finished
+				}
+				if failedAt.After(priorFailure) {
+					priorFailure = failedAt
+				}
+			}
+			continue
 		}
 		if active(state) {
 			return errors.New("review for this revision is still active")
@@ -176,6 +199,9 @@ func reviewDecision(dir, backend string, worker Run, target, reviewID, reason st
 			return fmt.Errorf("review %s is unresolved; repair or record an evidence-based disposition for %s", state.ID, target)
 		}
 	}
+	if !priorFailure.IsZero() && reviewID == "" {
+		return errors.New("a prior candidate failed review; supply a passing independent review of this revision")
+	}
 	if reviewID != "" {
 		r, err := selectedRun(dir, reviewID, []string{"reviewer"})
 		if err != nil {
@@ -190,6 +216,9 @@ func reviewDecision(dir, backend string, worker Run, target, reviewID, reason st
 		}
 		passed := usableReview(dir, backend, state) &&
 			(state.Result.Review.Verdict == "PASS" || state.Result.Review.Verdict == "PASS_WITH_NOTES")
+		if !priorFailure.IsZero() && (!passed || !r.Started.After(priorFailure)) {
+			return errors.New("a prior candidate failed review; supply a fresh passing independent review of this revision")
+		}
 		if !passed && !hasDisposition(reviewID) {
 			return errors.New("review has no usable passing result or disposition")
 		}

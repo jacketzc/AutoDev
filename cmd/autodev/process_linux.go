@@ -253,6 +253,8 @@ func runStatus(dir string, r Run) (RunStatus, error) {
 	if readJSON(filepath.Join(path, "result.json"), &result) == nil && !result.Finished.IsZero() {
 		status.Status = "finished"
 		status.Result = &result
+	} else if status.Captured != "" && len(r.Args) == 0 {
+		status.Status = "finished"
 	} else if _, err := os.Stat(filepath.Join(path, "runner.json")); errors.Is(err, os.ErrNotExist) {
 		status.Issue = "runner startup was not observed; inspect runner.stderr and native command approvals"
 	} else {
@@ -338,7 +340,7 @@ func runProcess(dir, id string, nfiles int) error {
 			return err
 		}
 	}
-	result := Result{Exit: -1}
+	result := Result{Exit: -1, BeforeLaunch: r.Role == "worker"}
 	defer func() {
 		result.Finished = time.Now()
 		if err := writeJSON(filepath.Join(path, "result.json"), result); err != nil {
@@ -494,6 +496,7 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 	if err = cmd.Start(); err != nil {
 		return err
 	}
+	result.BeforeLaunch = false
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
 	ticker := time.NewTicker(250 * time.Millisecond)
