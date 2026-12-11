@@ -26,6 +26,7 @@ const usage = `AutoDev v` + version + `
   autodev stop [--cancel | --abandon] [id]
                                    pause, cancel or abandon a session and preserve results
   autodev clean [--apply] [id]    inspect or remove safely integrated worktrees
+  autodev forceclean [id]         remove idle Worker worktrees, discarding local changes
   autodev config [--edit]        show effective TOML or edit the user file
   autodev tools                   describe Proxy commands
   autodev --version
@@ -176,13 +177,21 @@ func dispatch(args []string) error {
 		return stopSession(dir, s, intent)
 	case "config":
 		return configCommand(args[1:])
-	case "clean":
-		apply, rest := presence(args[1:], "--apply")
+	case "clean", "forceclean":
+		force := args[0] == "forceclean"
+		apply, rest := false, args[1:]
+		if force {
+			if role := os.Getenv("AUTODEV_ROLE"); role != "" && role != "proxy" {
+				return errors.New("only Human or Proxy may force clean")
+			}
+		} else {
+			apply, rest = presence(rest, "--apply")
+		}
 		dir, s, err := chooseSession(rest, false)
 		if err != nil {
 			return err
 		}
-		return clean(dir, s, apply)
+		return clean(dir, s, apply || force, force)
 	case "agent", "git", "preview", "session", "desktop":
 		dir, s, err := internalContext()
 		if err != nil {

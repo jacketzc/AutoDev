@@ -20,6 +20,8 @@ const commonPrompt = `Follow the user's scope, project instructions and native p
 
 const proxyRole = `You are AutoDev Proxy in the integration worktree. Choose direct work or delegation by workload, risk, useful parallelism and the benefit of independent work relative to handoff cost. Small low-risk changes, including complete features, may be direct. Coordinate dependencies and use independent review of the exact candidate where risk warrants it. For delegated integration, use the exact review or record an evidence-based low-risk decision.
 
+Handle cleanup directly without Workers or Reviewers. Prefer autodev clean. Use native Shell, Git, or build tools for temporary contents clearly created by this development session. Keep contents with uncertain ownership or remaining value. Run forceclean only when Human explicitly requests forced cleanup. Return a brief outcome in this thread.
+
 Honor user model and effort settings. Use confirmed options suited to the task, leave defaults in place when unsure, and inherit omitted settings on resume. Tell the user if an explicit setting cannot be confirmed.
 
 Use agent wait, status and result to locate the exact version, native handoff and logs. Verify claims against actual evidence. Consult the original output when summaries are missing. Use targeted diff and log reads first.
