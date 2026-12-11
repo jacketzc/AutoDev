@@ -41,13 +41,13 @@ func integrateCommand(dir string, s Session, args []string) error {
 		return fmt.Errorf("worker worktree: %w", err)
 	}
 	defer worker.Close()
-	tree := integration(dir)
+	tree := repoTree(dir, r.Repo)
 	integrationGuard, err := treeLock(tree)
 	if err != nil {
 		return fmt.Errorf("integration worktree: %w", err)
 	}
 	defer integrationGuard.Close()
-	if err := verifyTree(s.Project, tree); err != nil {
+	if err := verifyIntegration(dir, s, r.Repo); err != nil {
 		return err
 	}
 	if err := cleanTree(tree); err != nil {
@@ -73,10 +73,10 @@ func integrateCommand(dir string, s Session, args []string) error {
 	}
 	var previous Note
 	for _, n := range integrations(dir) {
-		if n.Kind == "integration_started" && n.Run == r.ID && n.Text == target && n.Time.After(previous.Time) {
+		if n.Kind == "integration_started" && n.Repo == r.Repo && n.Run == r.ID && n.Text == target && n.Time.After(previous.Time) {
 			previous = n
 		}
-		if n.Kind == "integrated" && n.Task == r.Task && ancestor(tree, n.Commit, old) {
+		if n.Kind == "integrated" && n.Repo == r.Repo && n.Task == r.Task && ancestor(tree, n.Commit, old) {
 			if n.Run == r.ID {
 				return emit(map[string]string{"already_integrated": n.Commit})
 			}
@@ -107,7 +107,7 @@ func integrateCommand(dir string, s Session, args []string) error {
 		if merges != "" {
 			return errors.New("worker range contains merge commits; select and integrate the reviewed changes explicitly")
 		}
-		if err := note(dir, Note{Kind: "integration_started", Task: r.Task, Run: r.ID, Commit: old, Text: target}); err != nil {
+		if err := note(dir, Note{Repo: r.Repo, Kind: "integration_started", Task: r.Task, Run: r.ID, Commit: old, Text: target}); err != nil {
 			return err
 		}
 		if _, err := git(tree, "cherry-pick", "-x", r.Base+".."+target); err != nil {
@@ -118,7 +118,7 @@ func integrateCommand(dir string, s Session, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := note(dir, Note{Kind: "integrated", Task: r.Task, Run: r.ID, Commit: current, Text: target}); err != nil {
+	if err := note(dir, Note{Repo: r.Repo, Kind: "integrated", Task: r.Task, Run: r.ID, Commit: current, Text: target}); err != nil {
 		return err
 	}
 	return emit(map[string]string{"integrated": current, "source": target})
@@ -132,7 +132,7 @@ func reviewDecision(dir, backend string, worker Run, target, reviewID, reason st
 		if err != nil {
 			continue
 		}
-		if r.Role != "reviewer" || r.Head != target || r.Base != worker.Base || r.Task != worker.Task {
+		if r.Role != "reviewer" || r.Repo != worker.Repo || r.Head != target || r.Base != worker.Base || r.Task != worker.Task {
 			continue
 		}
 		state, err := runStatus(dir, r)
@@ -158,7 +158,7 @@ func reviewDecision(dir, backend string, worker Run, target, reviewID, reason st
 	notes := integrations(dir)
 	hasDisposition := func(id string) bool {
 		for _, n := range notes {
-			if n.Kind == "disposition" && n.Run == id && n.Commit == target && strings.TrimSpace(n.Text) != "" {
+			if n.Kind == "disposition" && n.Repo == worker.Repo && n.Run == id && n.Commit == target && strings.TrimSpace(n.Text) != "" {
 				return true
 			}
 		}
@@ -181,8 +181,8 @@ func reviewDecision(dir, backend string, worker Run, target, reviewID, reason st
 		if err != nil {
 			return err
 		}
-		if r.Head != target || r.Base != worker.Base || r.Task != worker.Task {
-			return errors.New("review is for a different revision or task")
+		if r.Repo != worker.Repo || r.Head != target || r.Base != worker.Base || r.Task != worker.Task {
+			return errors.New("review is for a different repository, revision, or task")
 		}
 		state, err := runStatus(dir, r)
 		if err != nil {
@@ -195,7 +195,7 @@ func reviewDecision(dir, backend string, worker Run, target, reviewID, reason st
 		}
 	}
 	if strings.TrimSpace(reason) != "" {
-		return note(dir, Note{Kind: "disposition", Task: worker.Task, Run: worker.ID, Commit: target, Text: reason})
+		return note(dir, Note{Repo: worker.Repo, Kind: "disposition", Task: worker.Task, Run: worker.ID, Commit: target, Text: reason})
 	}
 	return nil
 }
@@ -306,7 +306,19 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply b
 		return "worktree in use or ownership unknown"
 	}
 	defer guard.Close()
-	if err := verifyTree(s.Project, tree); err != nil {
+	repo, err := taskRepo(dir, task)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err.Error()
+	}
+	project, err := s.repository(repo)
+	if err != nil {
+		return err.Error()
+	}
+	integratedTree := repoTree(dir, repo)
+	if err := verifyIntegration(dir, s, repo); err != nil {
+		return err.Error()
+	}
+	if err := verifyTree(project, tree); err != nil {
 		return err.Error()
 	}
 	if err := cleanTree(tree); err != nil {
@@ -330,8 +342,8 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply b
 	}
 	ok := false
 	for _, n := range notes {
-		if n.Kind == "integrated" && n.Task == task && n.Text == revision &&
-			ancestor(integration(dir), n.Commit, "HEAD") {
+		if n.Kind == "integrated" && n.Repo == repo && n.Task == task && n.Text == revision &&
+			ancestor(integratedTree, n.Commit, "HEAD") {
 			ok = true
 			break
 		}
@@ -340,7 +352,7 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply b
 		return "current result has no confirmed integration"
 	}
 	if apply {
-		if _, err := git(s.Project.Path, "worktree", "remove", tree); err != nil {
+		if _, err := git(integratedTree, "worktree", "remove", tree); err != nil {
 			return err.Error()
 		}
 	}
@@ -360,6 +372,7 @@ func previews(dir string, s Session, args []string) error {
 		f := flags("preview")
 		source := f.Bool("source", false, "")
 		artifact := f.Bool("artifact", false, "")
+		selector := f.String("repo", "", "")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -369,7 +382,11 @@ func previews(dir string, s Session, args []string) error {
 		if len(f.Args()) == 0 {
 			return errors.New("provide the normal project command after --")
 		}
-		return launchPreview(dir, s, Run{Args: f.Args(), WorkspaceSource: !*artifact}, false)
+		repo, err := s.selectRepo(*selector)
+		if err != nil {
+			return err
+		}
+		return launchPreview(dir, s, Run{Repo: repo, Args: f.Args(), WorkspaceSource: !*artifact}, false)
 	case "restart":
 		if err := exactly(args[1:], 1); err != nil {
 			return err
@@ -378,8 +395,8 @@ func previews(dir string, s Session, args []string) error {
 		if err != nil {
 			return err
 		}
-		tree := integration(dir)
-		if err := verifyTree(s.Project, tree); err != nil {
+		tree := r.Tree
+		if err := verifyRunTree(dir, s, r); err != nil {
 			return err
 		}
 		if err := cleanTree(tree); err != nil {
@@ -408,8 +425,8 @@ func previews(dir string, s Session, args []string) error {
 }
 
 func launchPreview(dir string, s Session, r Run, restart bool) error {
-	r.ID, r.Role, r.Tree, r.Started = newID(), "preview", integration(dir), time.Now()
-	if err := verifyTree(s.Project, r.Tree); err != nil {
+	r.ID, r.Role, r.Tree, r.Started = newID(), "preview", repoTree(dir, r.Repo), time.Now()
+	if err := verifyRunTree(dir, s, r); err != nil {
 		return err
 	}
 	guard, err := treeLock(r.Tree)

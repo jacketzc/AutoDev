@@ -56,6 +56,7 @@ type Session struct {
 	Agent    string `json:",omitempty"`
 	ID       string
 	Project  Project
+	Repos    map[string]Project `json:",omitempty"`
 	Proxy    string
 	Previous []string
 	Intent   string
@@ -64,6 +65,7 @@ type Session struct {
 
 type Note struct {
 	Time                          time.Time
+	Repo                          string `json:",omitempty"`
 	Kind, Task, Run, Commit, Text string
 }
 
@@ -75,11 +77,13 @@ type Round struct {
 
 type Task struct {
 	ID, Prompt string
+	Repo       string `json:",omitempty"`
 	Rounds     []Round
 }
 
 type Run struct {
 	ID, Role, Task, Tree, Base, Head, Prompt, Resume, From, Model, Effort string
+	Repo                                                                  string `json:",omitempty"`
 	Image                                                                 string `json:",omitempty"`
 	WorkspaceSource                                                       bool
 	Round                                                                 int
@@ -255,10 +259,11 @@ func loadSessionWith(id string, read func(string, *Session) error, invalid func(
 			continue
 		}
 		switch {
-		case s.Version == 1 && s.Agent == "":
+		case s.Version == 1 && len(s.Repos) == 0 && s.Agent == "":
 			s.Agent = codexAgent
-		case s.Version == 1 && s.Agent == codexAgent:
-		case s.Version == 2 && validAgent(s.Agent):
+		case s.Version == 1 && len(s.Repos) == 0 && s.Agent == codexAgent:
+		case s.Version == 2 && validAgent(s.Agent) && len(s.Repos) == 0:
+		case s.Version == 3 && validAgent(s.Agent) && len(s.Repos) != 0:
 		default:
 			if state.ID != "" {
 				if invalid != nil {

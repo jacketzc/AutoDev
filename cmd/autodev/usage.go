@@ -316,6 +316,12 @@ func sessionUsage(dir string, s Session, session *os.File) usageReport {
 			continue
 		}
 		ru := usageRun{ID: id, Role: r.Role, Requested: settings(r.Model, r.Effort)}
+		if _, err := s.repository(r.Repo); err != nil {
+			run.Close()
+			ru.Issue = "Run repository is unknown. Usage excluded."
+			report.Runs = append(report.Runs, ru)
+			continue
+		}
 		if identifier.MatchString(r.Task) {
 			ru.Task = r.Task
 		} else if r.Task == "" && r.Role == "reviewer" && identifier.MatchString(r.From) {
@@ -330,14 +336,14 @@ func sessionUsage(dir string, s Session, session *os.File) usageReport {
 		ru.Thread, ru.Issue = runUsageThread(run, r.Resume)
 		run.Close()
 		if ru.Thread != "" {
-			tree := integration(dir)
+			tree := repoTree(dir, r.Repo)
 			if ru.Task != "" {
 				tree = workerTree(dir, ru.Task)
 			}
 			if r.Role == "reviewer" {
 				// Standalone reviews can have a task label while running in
 				// integration. Older reviews may have only a worktree.
-				if r.Tree == integration(dir) || ru.Task == "" && filepath.Dir(r.Tree) == filepath.Join(dir, "trees") {
+				if r.Tree == repoTree(dir, r.Repo) || ru.Task == "" && filepath.Dir(r.Tree) == filepath.Join(dir, "trees") {
 					tree = r.Tree
 				}
 			}
@@ -459,8 +465,8 @@ func readUsageJSON(dir *os.File, name string, out any) error {
 }
 
 type usageRunMetadata struct {
-	ID, Role, Task, Tree, Resume, From, Model, Effort string
-	Started                                           time.Time
+	ID, Role, Task, Tree, Resume, From, Model, Effort, Repo string
+	Started                                                 time.Time
 }
 
 func readUsageRun(dir *os.File, id string) (usageRunMetadata, error) {

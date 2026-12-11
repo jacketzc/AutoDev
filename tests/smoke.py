@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run with python3 tests/smoke.py ./dist/autodev."""
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -265,9 +266,114 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert git("status","--porcelain",cwd=second_tree).startswith("AA")
     assert (sessions/second/"trees/two/shared.txt").read_text()=="CONFLICT_B\n"
 
+    # Attach a sibling repository while the existing Proxy is still alive.
+    other = root/"other"
+    git("clone", "--quiet", str(repo), str(other))
+    main_base = git("rev-parse", "HEAD")
+    (other/"README").write_text("second repository draft\n")
+    (other/"asset").write_text("second repository asset\n")
+    sentinel = root/"release-proxy"
+    with subprocess.Popen([str(binary), "resume", first], cwd=repo,
+                          env=dict(env, AUTODEV_TEST_PROXY_EXIT=str(sentinel)),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proxy:
+        try:
+            for _ in range(100):
+                if cli("status", first)["proxy_status"] == "active":
+                    break
+                time.sleep(.05)
+            assert cli("status", first)["proxy_status"] == "active"
+            # Simulate worktree creation interrupted after saving the baseline
+            # and registering the target with Git.
+            repo_id = hashlib.sha256(os.fsencode(other/".git")).hexdigest()[:32]
+            pending = sessions/first/"repos"/repo_id
+            pending.mkdir(parents=True)
+            (pending/"unrelated").write_text("retain")
+            invoke("repo", "add", str(other), session=first, ok=False)
+            assert (pending/"unrelated").read_text() == "retain"
+            (pending/"unrelated").unlink()
+            branch = f"autodev/{first}/integration"
+            git("worktree", "add", "-b", branch, str(pending), main_base, cwd=other)
+            pending.rename(root/"interrupted-checkout")
+            git("switch", "-c", "alternate", cwd=other)
+            git("commit", "--allow-empty", "-m", "new source tip", cwd=other)
+            attached = cli("repo", "add", str(other), session=first)
+            assert attached["Project"]["Branch"] == "main" and attached["Project"]["Base"] == main_base
+            git("switch", "main", cwd=other)
+            checkout = Path(attached["Integration"])
+            assert repo_id == attached["ID"]
+            assert checkout != tree and attached["Head"] == main_base
+            assert cli("repo", "add", str(checkout), session=first) == attached
+            git("switch", "--detach", cwd=checkout)
+            invoke("repo", "add", str(other), session=first, ok=False)
+            assert git("rev-parse", "HEAD", cwd=checkout) == main_base
+            git("switch", branch, cwd=checkout)
+            assert cli("repo", "add", str(repo), session=first)["ID"] == "primary"
+            assert cli("repo", "list", session=second)[0]["ID"] == "primary"
+            assert len(cli("repo", "list", session=second)) == 1
+            assert proxy.poll() is None
+        finally:
+            sentinel.touch()
+        proxy.communicate(timeout=15)
+        assert proxy.returncode == 0
+
+    # Both repositories initially share the same Git objects. Routing must
+    # follow task ownership even when the wrong repository also has the base.
+    invoke("agent", "start", "worker", "--task", "wrong-base", "--repo", repo_id,
+           "--base", "missing", "--prompt", "bad base", session=first, ok=False)
+    assert not (sessions/first/"tasks/wrong-base.json").exists()
+    remote_worker = start(first, "attached", "INCORRECT", "--repo", str(other))
+    remote_status = wait(first, remote_worker)
+    assert remote_status["Repo"] == repo_id and remote_status["Base"] == main_base
+    invoke("agent", "start", "worker", "--task", "attached", "--repo", "primary",
+           "--prompt", "invalid reassignment", session=first, ok=False)
+    invoke("agent", "start", "reviewer", "--for", remote_worker, "--repo", "primary",
+           "--prompt", "invalid scope", session=first, ok=False)
+    invoke("agent", "start", "reviewer", "--task", "attached", "--repo", "primary",
+           "--head", "HEAD", "--base", "HEAD", "--prompt", "wrong task scope", session=first, ok=False)
+    rejected = cli("agent", "start", "reviewer", "--for", remote_worker,
+                   "--prompt", "KNOWN_DEFECT", session=first)["id"]
+    assert wait(first, rejected)["Result"]["Review"]["Verdict"] == "CHANGES_REQUIRED"
+    invoke("agent", "resume", rejected, "--for", fixed, "--prompt", "different repository",
+           session=first, ok=False)
+    repaired = cli("agent", "resume", remote_worker, "--fix", "--prompt", "CORRECT",
+                   session=first)["id"]
+    assert wait(first, repaired)["Round"] == 1
+    assert cli("agent", "capture", repaired, session=first)["captured"] == wait(first, repaired)["Result"]["Head"]
+    revised = cli("agent", "resume", rejected, "--for", repaired, "--prompt", "verify repair",
+                  session=first)["id"]
+    assert wait(first, revised)["Result"]["Review"]["Verdict"] == "PASS"
+    invoke("git", "integrate", "--from", repaired, "--review", good, session=first, ok=False)
+    assert not (checkout/"attached.txt").exists()
+    combined = cli("git", "integrate", "--from", repaired, "--review", revised,
+                   session=first)["integrated"]
+    assert (checkout/"attached.txt").read_text() == "CORRECT\n"
+    assert not (tree/"attached.txt").exists()
+    assert cli("repo", "add", str(other), session=first)["Head"] == combined
+    cli("session", "record", "--kind", "disposition", "--run", revised, "--commit", combined,
+        "--text", "Verified scope", session=first)
+    invoke("session", "record", "--kind", "disposition", "--run", revised, "--repo", "primary",
+           "--commit", combined, "--text", "Wrong scope", session=first, ok=False)
+    standalone = cli("agent", "start", "reviewer", "--base", main_base, "--head", combined,
+                     "--repo", repo_id, "--prompt", "Review integration", session=first)["id"]
+    assert wait(first, standalone)["Result"]["Review"]["Verdict"] == "PASS"
+    candidate = cli("preview", "start", "--repo", repo_id, "--", "sh", "-c",
+                    "test -f attached.txt", session=first)
+    assert candidate["commit"] == combined and preview_wait(first, candidate["id"])["Result"]["Exit"] == 0
+    restarted = cli("preview", "restart", candidate["id"], session=first)
+    assert preview_wait(first, restarted["id"])["Tree"] == str(checkout)
+    assert [n for n in cli("status", first)["notes"] if n.get("Run") == revised and
+            n["Kind"] == "disposition"][0]["Repo"] == repo_id
+    assert cli("usage", first, "--json")
+    assert any(item.get("Repo") == repo_id for item in cli("agent", "status", session=first))
+    cli("clean", "--apply", first)
+    assert not (sessions/first/"trees/attached").exists() and checkout.exists()
+
     # Corrupt a record, leave the conflicted session intact, and start again.
     (sessions/first/"state.json").write_text("{")
     invoke("resume",first)
+    assert cli("repo", "list", session=first)[1]["Head"] == combined
+    invoke("agent", "start", "worker", "--task", "attached", "--repo", "primary",
+           "--prompt", "still bound", session=first, ok=False)
     assert new() not in {first,second}
     invoke("stop","--cancel",first)
     assert cli("status",first)["session"]["Intent"]=="cancel"
@@ -278,4 +384,8 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     invoke("relocate",first,str(moved),cwd=moved)
     assert cli("status",first,cwd=moved)["session"]["Project"]["Path"]==str(moved)
     assert git("rev-parse","--show-toplevel",cwd=tree)==str(tree)
+    assert cli("repo", "list", cwd=moved, session=first)[1]["Head"] == combined
+    assert (other/"README").read_text() == "second repository draft\n"
+    assert (other/"asset").read_text() == "second repository asset\n"
+    assert git("rev-parse", "HEAD", cwd=other) == main_base
 print("AutoDev smoke passed (mock Codex, real Git and Linux processes)")

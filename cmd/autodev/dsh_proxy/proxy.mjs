@@ -9,6 +9,7 @@ export const inject = ['agents', 'sessions', 'workingDirectory', 'tools', 'appro
 
 const toolName = 'autodev_managed'
 const commands = {
+  repo: { add: true, list: false },
   agent: { status: false, result: false, wait: false, start: true, resume: true, capture: true, stop: true },
   git: { integrate: true },
   preview: { status: false, start: true, stop: true, restart: true },
@@ -16,6 +17,7 @@ const commands = {
 }
 
 const help = `Pass each CLI argument as a separate string. Use run IDs from actual tool responses.
+List session repositories: ["repo","list"]. Attach an authorized repository: ["repo","add","PATH"]. Use --repo ID_OR_PATH for a new task, standalone review, preview start, or repository-specific record.
 Start implementation: ["agent","start","worker","--task","feature","--prompt","Implement the feature and run its tests."]
 Wait and inspect: ["agent","wait","--timeout","60s","WORKER_RUN"]. Use ["agent","status"] for active runs and latest handoffs. ResumeRun points to an earlier resumable run. Use ["agent","result","WORKER_RUN"] for full details and logs. The local CLI command autodev status SESSION_ID lists older run IDs under executions.
 If Git writes are refused, inspect the worktree and hand off explicit paths: ["agent","capture","WORKER_RUN","--commit-message","Implement feature","--","path/to/file"].

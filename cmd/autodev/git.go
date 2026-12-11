@@ -102,12 +102,12 @@ func verifyTree(project Project, tree string) error {
 	return nil
 }
 
-func addTree(s Session, tree, name, base string) error {
-	branch := "autodev/" + s.ID + "/" + name
-	if _, err := git(s.Project.Path, "worktree", "add", "-b", branch, tree, base); err != nil {
+func addTree(project Project, session, source, tree, name, base string) error {
+	branch := "autodev/" + session + "/" + name
+	if _, err := git(source, "worktree", "add", "-b", branch, tree, base); err != nil {
 		return err
 	}
-	return verifyTree(s.Project, tree)
+	return verifyTree(project, tree)
 }
 
 func retain(tree, session, run, revision string) error {
@@ -137,6 +137,9 @@ func relocate(dir string, s Session, path string) error {
 	if project.Common == s.Project.Common && project.Path == s.Project.Path {
 		return nil
 	}
+	if id, ok := s.repoID(project.Common); ok && id != "" {
+		return errors.New("destination belongs to an associated repository")
+	}
 	lease, err := lock(filepath.Join(dir, "proxy.lock"), false)
 	if err != nil {
 		return fmt.Errorf("Proxy must be inactive: %w", err)
@@ -144,7 +147,13 @@ func relocate(dir string, s Session, path string) error {
 	defer lease.Close()
 	trees := []string{integration(dir)}
 	for _, task := range subdirs(filepath.Join(dir, "trees")) {
-		trees = append(trees, workerTree(dir, task))
+		repo, err := taskRepo(dir, task)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if repo == "" {
+			trees = append(trees, workerTree(dir, task))
+		}
 	}
 	for _, tree := range trees {
 		guard, err := treeLock(tree)
@@ -157,6 +166,9 @@ func relocate(dir string, s Session, path string) error {
 		r, err := loadRun(dir, id)
 		if err != nil {
 			return err
+		}
+		if r.Repo != "" {
+			continue
 		}
 		status, err := runStatus(dir, r)
 		if err != nil {

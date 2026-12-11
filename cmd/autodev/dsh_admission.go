@@ -167,7 +167,7 @@ func dispatchDSH(args []string) error {
 	}
 	id, generation, nativeID := args[0], args[1], args[2]
 	command := args[3:]
-	if !slices.Contains([]string{"agent", "git", "preview", "session"}, command[0]) {
+	if !slices.Contains([]string{"repo", "agent", "git", "preview", "session"}, command[0]) {
 		return errors.New("operation is unavailable from the DeepSeek Proxy")
 	}
 	if command[0] == "agent" && (command[1] == "start" || command[1] == "resume") {

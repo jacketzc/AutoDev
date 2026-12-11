@@ -382,7 +382,7 @@ func runProcess(dir, id string, nfiles int) error {
 	if len(r.Args) == 0 {
 		return fail(errors.New("empty managed command"))
 	}
-	if err := verifyTree(s.Project, r.Tree); err != nil {
+	if err := verifyRunTree(dir, s, r); err != nil {
 		if r.Role == "reviewer" {
 			result.Dirty = true
 		}
@@ -396,7 +396,8 @@ func runProcess(dir, id string, nfiles int) error {
 			result.Thread, result.Turn, _ = executionEvents(filepath.Join(path, "stdout"), r.Resume)
 		}
 		if r.Role == "reviewer" {
-			checkReviewedTree(s.Project, r, &result)
+			project, _ := s.repository(r.Repo)
+			checkReviewedTree(project, r, &result)
 		} else if err := recordTreeState(r.Tree, &result); err != nil {
 			result.Issue = err.Error()
 			return nil

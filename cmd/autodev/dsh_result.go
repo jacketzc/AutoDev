@@ -45,7 +45,12 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 		result.Issue = "review format repair stopped"
 		return
 	}
-	c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	project, err := s.repository(r.Repo)
+	if err != nil {
+		result.Issue = err.Error()
+		return
+	}
+	c, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
 	if err != nil {
 		result.Issue = err.Error()
 		return
@@ -69,7 +74,7 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	// next native invocation.
 	correction := Result{Exit: -1}
 	err = runManagedProcess(dir, path, s, repair, ".format-repair", runner, files, control, stopping, &correction)
-	finishDSHReviewRepair(path, s.Project, repair, final, correction, err, result)
+	finishDSHReviewRepair(path, project, repair, final, correction, err, result)
 }
 
 func finishDSHReviewRepair(path string, project Project, repair Run, draft string, correction Result, runErr error, result *Result) {

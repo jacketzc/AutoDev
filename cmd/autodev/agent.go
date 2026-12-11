@@ -27,12 +27,14 @@ func exactly(args []string, n int) error {
 
 type agentOptions struct {
 	task, prompt, file, base, head, from, model, effort, remedy, image string
+	repo                                                               string
 	fix                                                                bool
 }
 
 func agentFlags(args []string) (agentOptions, error) {
 	var a agentOptions
 	f := flags("agent")
+	f.StringVar(&a.repo, "repo", "", "")
 	f.StringVar(&a.task, "task", "", "")
 	f.StringVar(&a.prompt, "prompt", "", "")
 	f.StringVar(&a.file, "file", "", "")
@@ -184,6 +186,7 @@ func resultNativeID(backend string, state RunStatus) string {
 type agentSummary struct {
 	ID, Role, Status string
 	Task             string `json:",omitempty"`
+	Repo             string `json:",omitempty"`
 	Head             string `json:",omitempty"`
 	Verdict          string `json:",omitempty"`
 	Exit             *int   `json:",omitempty"`
@@ -195,7 +198,7 @@ type agentSummary struct {
 }
 
 func summarizeAgent(dir string, state RunStatus) agentSummary {
-	summary := agentSummary{ID: state.ID, Role: state.Role, Task: state.Task, Status: state.Status,
+	summary := agentSummary{ID: state.ID, Role: state.Role, Task: state.Task, Repo: state.Repo, Status: state.Status,
 		Head: state.Head, Issue: state.Issue, Logs: runDir(dir, state.ID)}
 	if r := state.Result; r != nil {
 		summary.Exit = &r.Exit
@@ -272,13 +275,13 @@ func agentSummaries(dir, backend string, states []RunStatus) []agentSummary {
 		index     int
 		resumable bool
 	}
-	handoff := map[[2]string]handoffSummary{}
+	handoff := map[[3]string]handoffSummary{}
 	for _, state := range states {
 		if active(state) {
 			summaries = append(summaries, summarizeAgent(dir, state))
 			continue
 		}
-		key := [2]string{state.Task, state.Role}
+		key := [3]string{state.Task, state.Role, state.Repo}
 		entry, seen := handoff[key]
 		if seen && entry.resumable {
 			continue
@@ -363,22 +366,6 @@ func waitAgents(dir, backend string, args []string) error {
 }
 
 func startAgent(dir string, s Session, operation, key string, o agentOptions) error {
-	c, global, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
-	if err != nil {
-		return err
-	}
-	executable, err := executableFor(s.Agent, c)
-	if err != nil {
-		return err
-	}
-	if s.Agent == dshAgent {
-		if o.image != "" {
-			return errors.New("visual review is unavailable with DeepSeek")
-		}
-		if err := protectDSHState(dir, s.Project.Common); err != nil {
-			return err
-		}
-	}
 	r := Run{ID: newID(), Role: key, Task: o.task, Started: time.Now(), Model: o.model, Effort: o.effort}
 	var prior RunStatus
 	if operation == "resume" {
@@ -393,7 +380,11 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		if active(prior) {
 			return errors.New("execution is still active")
 		}
+		if err := verifyRunTree(dir, s, old); err != nil {
+			return err
+		}
 		r.Role, r.Task, r.Tree, r.Base, r.Head, r.From, r.Round = old.Role, old.Task, old.Tree, old.Base, old.Head, old.From, old.Round
+		r.Repo = old.Repo
 		r.Resume = resultNativeID(s.Agent, prior)
 		if r.Resume == "" {
 			r.Resume = inspectNativeRecovery(dir, s.Agent, old).NativeID
@@ -411,6 +402,10 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			return errors.New("a resumed thread keeps its logical task")
 		}
 	}
+	repo, err := s.selectRepo(o.repo)
+	if err != nil {
+		return err
+	}
 	switch r.Role {
 	case "worker":
 		if !identifier.MatchString(r.Task) || r.Task == "integration" {
@@ -419,6 +414,16 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		if o.from != "" || o.head != "" {
 			return errors.New("use --base for a worker")
 		}
+		bound, err := taskRepo(dir, r.Task)
+		if err == nil {
+			if operation == "resume" && r.Repo != bound || o.repo != "" && repo != bound {
+				return errors.New("a Worker task keeps its repository")
+			}
+			repo = bound
+		} else if operation == "resume" || !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		r.Repo = repo
 		r.Tree = workerTree(dir, r.Task)
 	case "reviewer":
 		if o.fix || o.remedy != "" {
@@ -442,9 +447,10 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			if o.head != "" || o.base != "" {
 				return errors.New("worker review uses the exact recorded result and base")
 			}
-			if operation == "resume" && r.Task != worker.Task {
-				return errors.New("keep the same task when resuming a review")
+			if o.task != "" && o.task != worker.Task || operation == "resume" && (r.Task != worker.Task || r.Repo != worker.Repo) {
+				return errors.New("keep the same task and repository when resuming a review")
 			}
+			r.Repo = worker.Repo
 			r.Tree, r.Base, r.Task, r.From = worker.Tree, worker.Base, worker.Task, worker.ID
 			r.Head, err = workerResult(dir, s, worker, state)
 			if err != nil {
@@ -454,10 +460,42 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			if o.head == "" || o.base == "" {
 				return errors.New("supply --for or explicit --base and --head")
 			}
-			r.Tree = integration(dir)
+			r.Repo = repo
+			if r.Task != "" {
+				bound, err := taskRepo(dir, r.Task)
+				if err == nil {
+					r.Repo = bound
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			r.Tree = repoTree(dir, r.Repo)
+		}
+		if o.repo != "" && repo != r.Repo {
+			return errors.New("review target belongs to a different repository")
 		}
 	default:
 		return errors.New("role must be worker or reviewer")
+	}
+	project, err := s.repository(r.Repo)
+	if err != nil {
+		return err
+	}
+	c, global, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	if err != nil {
+		return err
+	}
+	executable, err := executableFor(s.Agent, c)
+	if err != nil {
+		return err
+	}
+	if s.Agent == dshAgent {
+		if o.image != "" {
+			return errors.New("visual review is unavailable with DeepSeek")
+		}
+		if err := protectDSHState(dir, project.Common); err != nil {
+			return err
+		}
 	}
 	tree, err := treeLock(r.Tree)
 	if err != nil {
@@ -468,7 +506,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 	if r.Role == "reviewer" {
 		limit, maximum = c.Reviewers, global.Reviewers
 	}
-	slot, err := acquireSlot(r.Role, s.Project.Common, limit, maximum)
+	slot, err := acquireSlot(r.Role, project.Common, limit, maximum)
 	if err != nil {
 		return err
 	}
@@ -491,12 +529,12 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 	}
 	var workerHead string
 	if r.Role == "worker" {
-		workerHead, err = prepareWorker(dir, s, &r, o)
+		workerHead, err = prepareWorker(dir, s, project, &r, o)
 		if err != nil {
 			return err
 		}
 	} else {
-		if err := verifyTree(s.Project, r.Tree); err != nil {
+		if err := verifyRunTree(dir, s, r); err != nil {
 			return err
 		}
 		if r.From == "" && operation == "start" {
@@ -553,9 +591,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		var before Task
 		if r.Role == "worker" {
 			path := taskPath(dir, r.Task)
-			if err := readJSON(path, &task); errors.Is(err, os.ErrNotExist) {
-				task = Task{ID: r.Task, Prompt: o.prompt}
-			} else if err != nil {
+			if err := readJSON(path, &task); err != nil {
 				return err
 			}
 			before = task
@@ -623,8 +659,27 @@ func reviewerRequest(dir string, r, previous Run, request string) string {
 	return context + "\nReview request:\n" + request
 }
 
-func prepareWorker(dir string, s Session, r *Run, o agentOptions) (string, error) {
-	if _, err := os.Lstat(r.Tree); errors.Is(err, os.ErrNotExist) {
+func prepareWorker(dir string, s Session, project Project, r *Run, o agentOptions) (string, error) {
+	tree := repoTree(dir, r.Repo)
+	if err := verifyIntegration(dir, s, r.Repo); err != nil {
+		return "", err
+	}
+	bound, err := taskRepo(dir, r.Task)
+	newTask := errors.Is(err, os.ErrNotExist) && r.Resume == ""
+	if !newTask {
+		if err != nil {
+			return "", err
+		}
+		if bound != r.Repo {
+			return "", errors.New("a Worker task keeps its repository")
+		}
+	}
+	_, err = os.Lstat(r.Tree)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return "", err
+	}
+	if missing {
 		if r.Resume != "" {
 			return "", errors.New("the original worktree is unavailable; use a new task based on the applicable result")
 		}
@@ -632,19 +687,32 @@ func prepareWorker(dir string, s Session, r *Run, o agentOptions) (string, error
 		if revision == "" {
 			revision = "HEAD"
 		}
-		base, err := commit(integration(dir), revision)
+		r.Base, err = commit(tree, revision)
 		if err != nil {
 			return "", err
 		}
-		if err := addTree(s, r.Tree, r.Task, base); err != nil {
+	} else if newTask {
+		// Older sessions can have a primary tree from a failed launch.
+		if r.Repo != "" {
+			return "", errors.New("existing unbound worktree belongs to the initial repository")
+		}
+		if err := verifyTree(project, r.Tree); err != nil {
 			return "", err
 		}
-		r.Base = base
-		return base, writeJSON(filepath.Join(dir, "tasks", r.Task+".base.json"), base)
-	} else if err != nil {
-		return "", err
 	}
-	if err := verifyTree(s.Project, r.Tree); err != nil {
+	if newTask {
+		// The worker-tree lock serializes the initial repository binding.
+		if err := writeJSON(taskPath(dir, r.Task), Task{ID: r.Task, Prompt: o.prompt, Repo: r.Repo}); err != nil {
+			return "", err
+		}
+	}
+	if missing {
+		if err := addTree(project, s.ID, tree, r.Tree, r.Task, r.Base); err != nil {
+			return "", err
+		}
+		return r.Base, writeJSON(filepath.Join(dir, "tasks", r.Task+".base.json"), r.Base)
+	}
+	if err := verifyRunTree(dir, s, *r); err != nil {
 		return "", err
 	}
 	if o.base != "" {
@@ -663,7 +731,7 @@ func prepareWorker(dir string, s Session, r *Run, o agentOptions) (string, error
 		return "", errors.New("worker branch changed outside its baseline")
 	}
 	for _, n := range integrations(dir) {
-		if n.Kind == "integrated" && n.Task == r.Task && ancestor(integration(dir), n.Commit, "HEAD") {
+		if n.Kind == "integrated" && n.Repo == r.Repo && n.Task == r.Task && ancestor(tree, n.Commit, "HEAD") {
 			return "", errors.New("worker was integrated; start a new increment from the current integration version")
 		}
 	}
@@ -699,7 +767,7 @@ func captureWorker(dir string, s Session, args []string) error {
 	if active(status) {
 		return errors.New("worker still active")
 	}
-	if err := verifyTree(s.Project, r.Tree); err != nil {
+	if err := verifyRunTree(dir, s, r); err != nil {
 		return err
 	}
 	target, err := head(r.Tree)
@@ -761,7 +829,7 @@ func workerResult(dir string, s Session, r Run, state RunStatus) (string, error)
 	if active(state) {
 		return "", errors.New("worker is active")
 	}
-	if err := verifyTree(s.Project, r.Tree); err != nil {
+	if err := verifyRunTree(dir, s, r); err != nil {
 		return "", err
 	}
 	current, err := head(r.Tree)
@@ -821,6 +889,7 @@ func sessionCommand(dir string, s Session, args []string) error {
 		kind := f.String("kind", "", "")
 		run := f.String("run", "", "")
 		revision := f.String("commit", "", "")
+		selector := f.String("repo", "", "")
 		msg := f.String("text", "", "")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
@@ -836,13 +905,41 @@ func sessionCommand(dir string, s Session, args []string) error {
 		default:
 			return errors.New("invalid record kind")
 		}
+		repo, err := s.selectRepo(*selector)
+		if err != nil {
+			return err
+		}
+		inferred := false
 		if *run != "" {
-			if _, err := loadRun(dir, *run); err != nil {
+			r, err := loadRun(dir, *run)
+			if err != nil {
+				return err
+			}
+			if *task != "" && r.Task != *task {
+				return errors.New("record task does not match the execution")
+			}
+			if *selector != "" && r.Repo != repo {
+				return errors.New("record repository does not match the execution")
+			}
+			repo, inferred = r.Repo, true
+		}
+		if *task != "" {
+			bound, err := taskRepo(dir, *task)
+			if err == nil {
+				if (inferred || *selector != "") && bound != repo {
+					return errors.New("record repository does not match the task")
+				}
+				repo = bound
+			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
 		if *revision != "" {
-			resolved, err := commit(integration(dir), *revision)
+			tree := repoTree(dir, repo)
+			if err := verifyIntegration(dir, s, repo); err != nil {
+				return err
+			}
+			resolved, err := commit(tree, *revision)
 			if err != nil {
 				return err
 			}
@@ -851,7 +948,7 @@ func sessionCommand(dir string, s Session, args []string) error {
 			return errors.New("specify the exact relevant --commit")
 		}
 		if err := withState(dir, func() error {
-			if err := note(dir, Note{Kind: *kind, Task: *task, Run: *run, Commit: *revision, Text: *msg}); err != nil {
+			if err := note(dir, Note{Repo: repo, Kind: *kind, Task: *task, Run: *run, Commit: *revision, Text: *msg}); err != nil {
 				return err
 			}
 			if *kind == "requirement" || *kind == "complete" {
@@ -881,14 +978,18 @@ func sessionCommand(dir string, s Session, args []string) error {
 		if !identifier.MatchString(*task) {
 			return errors.New("invalid task ID")
 		}
-		c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
-		if err != nil {
-			return err
-		}
 		return withState(dir, func() error {
 			var t Task
 			path := taskPath(dir, *task)
 			if err := readJSON(path, &t); err != nil {
+				return err
+			}
+			project, err := s.repository(t.Repo)
+			if err != nil {
+				return err
+			}
+			c, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+			if err != nil {
 				return err
 			}
 			if err := nextRound(&t, c.Retries, *remedy); err != nil {

@@ -33,6 +33,8 @@ Use --approve-for-me as a prefix to use native Codex automatic approval review.
 Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
 
 const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
+  repo add PATH
+  repo list
   agent start worker --task NAME --prompt TEXT [--base COMMIT] [--fix | --remedy REASON] [--model NAME] [--effort LEVEL]
   agent start reviewer --for WORKER_RUN --prompt TEXT [--image FILE] [--model NAME] [--effort LEVEL]
   agent resume WORKER_RUN --prompt TEXT [--fix | --remedy REASON] [--model NAME] [--effort LEVEL]
@@ -54,6 +56,8 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   desktop grant --scope TEXT       only after temporary Human consent, or when session mode applies
   desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
   desktop revoke
+Use --repo ID_OR_PATH for a new Worker task, standalone review, preview start, or session record.
+The initial repository is the default and can be selected with --repo primary.
 Use --file FILE instead of --prompt to read an ordinary task file.
 On start, omitted --model uses the native Codex default or the AutoDev DSH profile default (` + dshProfileDefaultModel + `).
 Omitted --effort uses the backend default on start. Resume inherits omitted settings.
@@ -183,7 +187,7 @@ func dispatch(args []string) error {
 			return err
 		}
 		return clean(dir, s, apply)
-	case "agent", "git", "preview", "session", "desktop":
+	case "repo", "agent", "git", "preview", "session", "desktop":
 		dir, s, err := internalContext()
 		if err != nil {
 			return err
@@ -203,6 +207,8 @@ func dispatch(args []string) error {
 
 func managedCommand(dir string, s Session, args []string) error {
 	switch args[0] {
+	case "repo":
+		return repoCommand(dir, s, args[1:])
 	case "agent":
 		return agents(dir, s, args[1:])
 	case "git":
@@ -294,7 +300,7 @@ func startSession(path, selected string) error {
 	if err := atomicFile(filepath.Join(dir, "review-schema.json"), []byte(reviewSchema)); err != nil {
 		return err
 	}
-	if err := addTree(s, integration(dir), "integration", project.Base); err != nil {
+	if err := addTree(project, s.ID, project.Path, integration(dir), "integration", project.Base); err != nil {
 		return err
 	}
 	if changed, err := dirty(project.Path); err == nil && changed {
@@ -344,7 +350,7 @@ func matchingWith(lookup sessionLookup, list func() ([]string, error)) ([]Sessio
 		_, s, err := lookup(id)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-		} else if s.Project.Common == project.Common {
+		} else if _, ok := s.repoID(project.Common); ok {
 			sessions = append(sessions, s)
 		}
 	}
@@ -558,10 +564,14 @@ func recordProxyID(dir, id string) (Session, error) {
 
 func recoveryContext(dir string, s Session) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nThis is a replacement for Proxy thread %s. Use actual records in %s. Do not recreate tasks, rerun completed Git operations, or restart canceled work.", s.Proxy, dir)
+	fmt.Fprintf(&b, "\nUse repo list to locate the session integration worktrees.\nThis is a replacement for Proxy thread %s. Use actual records in %s. Do not recreate tasks, rerun completed Git operations, or restart canceled work.", s.Proxy, dir)
 	for _, n := range integrations(dir) {
 		if (n.Kind == "requirement" || n.Kind == "acceptance" || n.Kind == "pause") && b.Len() < 12000 {
-			fmt.Fprintf(&b, "\n%s (%s): %.1000s", n.Kind, n.Commit, n.Text)
+			repo := n.Repo
+			if repo == "" {
+				repo = "primary"
+			}
+			fmt.Fprintf(&b, "\n%s (%s %s): %.1000s", n.Kind, repo, n.Commit, n.Text)
 		}
 	}
 	return b.String()
@@ -587,7 +597,7 @@ func inspect(dir string, s Session) error {
 	if err != nil {
 		issue = err.Error()
 	}
-	return emit(map[string]any{"session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir)})
+	return emit(map[string]any{"session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
 }
 
 func stopSession(dir string, s Session, intent string) error {
