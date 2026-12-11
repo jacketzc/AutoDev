@@ -8,10 +8,10 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-[![Release v0.2.0 Pre-release](https://img.shields.io/badge/release-v0.2.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
+[![Release v0.2.1 Pre-release](https://img.shields.io/badge/release-v0.2.1_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.1)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
-**v0.2.0 Pre-release** 下载与更新说明见发布页。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
+**v0.2.1 Pre-release** 下载与更新说明见发布页。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.1)
 
 ## 核心目标
 
@@ -60,7 +60,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-在源码目录运行 `scripts/package-linux-amd64.sh v0.2.0` 可构建 Linux amd64 归档。 [打包脚本](scripts/package-linux-amd64.sh)
+在源码目录运行 `scripts/package-linux-amd64.sh v0.2.1` 可构建 Linux amd64 归档。 [打包脚本](scripts/package-linux-amd64.sh)
 
 ### 在目标项目中使用
 

@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.2.0"
+const version = "0.2.1"
 
 const (
 	codexAgent = "codex"
