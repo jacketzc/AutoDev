@@ -237,7 +237,7 @@ func runStatus(dir string, r Run) (RunStatus, error) {
 				status.Status = "ownership_unknown"
 			}
 		}
-		if _, err := os.Stat(filepath.Join(path, "stop.json")); err == nil && status.Status != "ownership_unknown" {
+		if stopRequested(path) && status.Status != "ownership_unknown" {
 			status.Status = "stopping"
 		}
 		return status, nil
@@ -265,6 +265,11 @@ func runStatus(dir string, r Run) (RunStatus, error) {
 
 func active(status RunStatus) bool {
 	return status.Status != "finished" && status.Status != "interrupted"
+}
+
+func stopRequested(path string) bool {
+	_, err := os.Stat(filepath.Join(path, "stop.json"))
+	return err == nil
 }
 
 func stopRun(dir string, r Run, why string) error {
@@ -362,7 +367,7 @@ func runProcess(dir, id string, nfiles int) error {
 		return fail(err)
 	}
 	stopping := func() bool {
-		if _, err := os.Stat(filepath.Join(path, "stop.json")); err == nil {
+		if stopRequested(path) {
 			return true
 		}
 		if r.Role == "desktop" && !r.Owner.alive() {

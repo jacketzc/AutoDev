@@ -983,8 +983,8 @@ func recoverableWorker(dir, backend string, task Task, current, request string) 
 	if result := state.Result; result != nil {
 		completed = successfulTurn(*result)
 		committed = committed || result.Head != "" && result.Head != last.Base
-	} else {
-		stdout := filepath.Join(runDir(dir, last.ID), "stdout")
+	} else if path := runDir(dir, last.ID); !stopRequested(path) {
+		stdout := filepath.Join(path, "stdout")
 		if backend == dshAgent {
 			_, _, err := readDSHExecution(stdout, last)
 			completed = err == nil

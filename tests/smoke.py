@@ -179,6 +179,21 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert stopped["Resume"]==missing["Recovery"]["NativeID"]
     assert stopped["Model"]=="fixture-model" and stopped["Effort"]=="high"
 
+    # A terminal native event may race with a stop while the Runner drains.
+    stopped_logs=sessions/third/"runs"/retry
+    stopped_stdout=(stopped_logs/"stdout").read_bytes()
+    stopped_result=(stopped_logs/"result.json").read_bytes()
+    (stopped_logs/"stdout").write_text(
+        json.dumps({"type":"thread.started","thread_id":stopped["Resume"]})+"\n"+
+        json.dumps({"type":"turn.completed"})+"\n")
+    (stopped_logs/"result.json").unlink()
+    try:
+        retry_after_stop=cli("agent","resume",retry,"--prompt","WORKS",session=third)["id"]
+        assert wait(third,retry_after_stop)["Round"]==0
+    finally:
+        (stopped_logs/"stdout").write_bytes(stopped_stdout)
+        (stopped_logs/"result.json").write_bytes(stopped_result)
+
     handoff=start(third,"handoff","NO_COMMIT")
     dirty=wait(third,handoff)
     assert dirty["Result"]["Dirty"] and dirty["Result"]["Head"]==dirty["Base"]
