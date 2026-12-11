@@ -282,13 +282,30 @@ func dshReviewEvidence(path string, r Run, requireFinal bool) (id, final string,
 
 type cleanItem struct{ Path, Task, Outcome, Reason string }
 
-func clean(dir string, s Session, apply bool) error {
-	notes := integrations(dir)
+func clean(dir string, s Session, apply, force bool) error {
+	if force {
+		// Serialize removal with registration of repositories nested in a worker tree.
+		return withState(dir, func() error {
+			current, err := loadSession(dir)
+			if err != nil {
+				return err
+			}
+			return cleanWorkers(dir, current, apply, true)
+		})
+	}
+	return cleanWorkers(dir, s, apply, false)
+}
+
+func cleanWorkers(dir string, s Session, apply, force bool) error {
+	var notes []Note
+	if !force {
+		notes = integrations(dir)
+	}
 	var items []cleanItem
 	for _, task := range subdirs(filepath.Join(dir, "trees")) {
 		tree := workerTree(dir, task)
 		item := cleanItem{Path: tree, Task: task, Outcome: "retained"}
-		item.Reason = cleanWorker(dir, s, tree, task, notes, apply)
+		item.Reason = cleanWorker(dir, s, tree, task, notes, apply, force)
 		if item.Reason == "" {
 			item.Outcome = "eligible"
 			if apply {
@@ -300,7 +317,7 @@ func clean(dir string, s Session, apply bool) error {
 	return emit(items)
 }
 
-func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply bool) string {
+func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply, force bool) string {
 	guard, err := treeLock(tree)
 	if err != nil {
 		return "worktree in use or ownership unknown"
@@ -321,38 +338,94 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply b
 	if err := verifyTree(project, tree); err != nil {
 		return err.Error()
 	}
-	if err := cleanTree(tree); err != nil {
-		return err.Error()
-	}
-	// Ignored files can still be valuable project data or build evidence.
-	files, err := git(tree, "ls-files", "--others", "--exclude-standard", "--ignored")
-	if err != nil {
-		return err.Error()
-	}
-	if files != "" {
-		return "worktree contains ignored files"
-	}
-	revision, err := head(tree)
-	if err != nil {
-		return err.Error()
+	if force {
+		if err := idleGit(tree); err != nil {
+			return err.Error()
+		}
+		cwd, err := canonical(".")
+		if err != nil {
+			return err.Error()
+		}
+		prefix := tree + string(filepath.Separator)
+		inside := func(path string) bool { return path == tree || strings.HasPrefix(path, prefix) }
+		if inside(cwd) {
+			return "worktree contains the current directory or original repository"
+		}
+		projects := []Project{s.Project}
+		for _, p := range s.Repos {
+			projects = append(projects, p)
+		}
+		for _, p := range projects {
+			if inside(p.Path) || inside(p.Common) {
+				return "worktree contains the current directory or original repository"
+			}
+			list, err := git(p.Common, "worktree", "list", "--porcelain", "-z")
+			if err != nil {
+				return err.Error()
+			}
+			for _, field := range strings.Split(list, "\x00") {
+				if strings.HasPrefix(field, "worktree "+prefix) {
+					return "worktree contains another registered worktree"
+				}
+			}
+		}
+		// Git's forced worktree removal also deletes nested untracked repositories.
+		// They can contain user history even when they were only read as references.
+		if err := filepath.WalkDir(tree, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.Name() != ".git" {
+				return err
+			}
+			if filepath.Dir(path) != tree {
+				return errors.New("worktree contains a nested Git repository")
+			}
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}); err != nil {
+			return err.Error()
+		}
+	} else {
+		if err := cleanTree(tree); err != nil {
+			return err.Error()
+		}
+		// Ignored files can still be valuable project data or build evidence.
+		files, err := git(tree, "ls-files", "--others", "--exclude-standard", "--ignored")
+		if err != nil {
+			return err.Error()
+		}
+		if files != "" {
+			return "worktree contains ignored files"
+		}
 	}
 	branch, err := git(tree, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || branch != "refs/heads/autodev/"+s.ID+"/"+task {
 		return "managed branch is missing or changed"
 	}
-	ok := false
-	for _, n := range notes {
-		if n.Kind == "integrated" && n.Repo == repo && n.Task == task && n.Text == revision &&
-			ancestor(integratedTree, n.Commit, "HEAD") {
-			ok = true
-			break
+	if !force {
+		revision, err := head(tree)
+		if err != nil {
+			return err.Error()
+		}
+		ok := false
+		for _, n := range notes {
+			if n.Kind == "integrated" && n.Repo == repo && n.Task == task && n.Text == revision &&
+				ancestor(integratedTree, n.Commit, "HEAD") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return "current result has no confirmed integration"
 		}
 	}
-	if !ok {
-		return "current result has no confirmed integration"
-	}
 	if apply {
-		if _, err := git(integratedTree, "worktree", "remove", tree); err != nil {
+		args := []string{"worktree", "remove"}
+		if force {
+			// A single --force preserves Git's explicit worktree lock.
+			args = append(args, "--force")
+		}
+		if _, err := git(integratedTree, append(args, tree)...); err != nil {
 			return err.Error()
 		}
 	}

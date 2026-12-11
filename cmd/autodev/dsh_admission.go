@@ -162,12 +162,25 @@ func protectDSHState(paths ...string) error {
 
 func dispatchDSH(args []string) error {
 	const denied = "DeepSeek managed invocation requires a current, one-time native Proxy admission"
-	if len(args) < 5 || !threadID.MatchString(args[2]) {
+	if len(args) < 4 || !threadID.MatchString(args[2]) {
 		return errors.New(denied)
 	}
 	id, generation, nativeID := args[0], args[1], args[2]
 	command := args[3:]
-	if !slices.Contains([]string{"repo", "agent", "git", "preview", "session"}, command[0]) {
+	switch command[0] {
+	case "clean":
+		if len(command) != 1 && !slices.Equal(command, []string{"clean", "--apply"}) {
+			return errors.New("use clean [--apply] for the bound session")
+		}
+	case "forceclean":
+		if len(command) != 1 {
+			return errors.New("use forceclean for the bound session")
+		}
+	case "repo", "agent", "git", "preview", "session":
+		if len(command) < 2 {
+			return errors.New("specify a managed operation")
+		}
+	default:
 		return errors.New("operation is unavailable from the DeepSeek Proxy")
 	}
 	if command[0] == "agent" && (command[1] == "start" || command[1] == "resume") {
@@ -219,7 +232,14 @@ func dispatchDSH(args []string) error {
 	if err := verifyTree(s.Project, cwd); err != nil {
 		return err
 	}
-	return managedCommand(dir, s, command)
+	switch command[0] {
+	case "clean":
+		return clean(dir, s, len(command) == 2, false)
+	case "forceclean":
+		return clean(dir, s, true, true)
+	default:
+		return managedCommand(dir, s, command)
+	}
 }
 
 func hexIdentity(value string, length int) bool {
