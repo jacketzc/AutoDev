@@ -67,6 +67,8 @@ func taskRepo(dir, task string) (string, error) {
 	return t.Repo, err
 }
 
+var errIncompleteCheckout = errors.New("associated integration checkout is incomplete; retry repo add")
+
 func verifyIntegration(dir string, s Session, id string) error {
 	project, err := s.repository(id)
 	if err != nil {
@@ -80,6 +82,15 @@ func verifyIntegration(dir string, s Session, id string) error {
 		branch, err := git(tree, "symbolic-ref", "--quiet", "HEAD")
 		if err != nil || branch != "refs/heads/"+integrationBranch(s) {
 			return errors.New("associated integration worktree is not on its managed branch")
+		}
+		index, err := git(tree, "rev-parse", "--path-format=absolute", "--git-path", "index")
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(index); errors.Is(err, os.ErrNotExist) {
+			return errIncompleteCheckout
+		} else if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -182,7 +193,7 @@ func repoCommand(dir string, s Session, args []string) error {
 			s.Repos[id] = input
 			s.Version = 3
 		}
-		if id != "" {
+		if id != "" && (!exists || verifyIntegration(dir, s, id) != nil) {
 			// Persist the chosen baseline before Git writes. A retry uses the
 			// same baseline even if the source was switched in the meantime.
 			if err := saveSession(dir, s); err != nil {
@@ -208,6 +219,24 @@ func ensureRepoTree(dir string, s Session, id, source string) error {
 	tree := repoTree(dir, id)
 	if err := verifyIntegration(dir, s, id); err == nil {
 		return nil
+	} else if errors.Is(err, errIncompleteCheckout) {
+		guard, err := treeLock(tree)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
+		current, err := head(tree)
+		if err != nil {
+			return err
+		}
+		if current != p.Base {
+			return errors.New("incomplete integration checkout differs from the saved baseline")
+		}
+		// A merge checkout refuses to overwrite an existing untracked file.
+		if _, err := git(tree, "read-tree", "-m", "-u", p.Base); err != nil {
+			return err
+		}
+		return verifyIntegration(dir, s, id)
 	} else if stat, statErr := os.Lstat(tree); !errors.Is(statErr, os.ErrNotExist) {
 		if statErr != nil || !stat.IsDir() {
 			return err

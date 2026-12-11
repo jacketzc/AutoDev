@@ -310,6 +310,26 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             assert cli("repo", "add", str(repo), session=first)["ID"] == "primary"
             assert cli("repo", "list", session=second)[0]["ID"] == "primary"
             assert len(cli("repo", "list", session=second)) == 1
+            # Git can publish the linked tree and branch before writing the index.
+            partial = root/"partial"
+            git("clone", "--quiet", str(repo), str(partial))
+            partial_id = hashlib.sha256(os.fsencode(partial/".git")).hexdigest()[:32]
+            incomplete = sessions/first/"repos"/partial_id
+            incomplete.mkdir()
+            (incomplete/"guard").touch()
+            invoke("repo", "add", str(partial), session=first, ok=False)
+            (incomplete/"guard").unlink()
+            git("worktree", "add", "--no-checkout", "-b", branch, str(incomplete), main_base, cwd=partial)
+            entry = next(entry for entry in cli("repo", "list", session=first) if entry["ID"] == partial_id)
+            assert "incomplete" in entry["Issue"]
+            (incomplete/"README").write_text("preserve existing checkout data\n")
+            invoke("repo", "add", str(partial), session=first, ok=False)
+            assert (incomplete/"README").read_text() == "preserve existing checkout data\n"
+            (incomplete/"README").rename(root/"preserved-checkout-data")
+            recovered_checkout = cli("repo", "add", str(partial), session=first)
+            assert recovered_checkout["Head"] == main_base
+            assert (incomplete/"README").read_text() == "base\n"
+            assert git("status", "--porcelain", cwd=incomplete) == ""
             assert proxy.poll() is None
         finally:
             sentinel.touch()
@@ -371,7 +391,8 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     # Corrupt a record, leave the conflicted session intact, and start again.
     (sessions/first/"state.json").write_text("{")
     invoke("resume",first)
-    assert cli("repo", "list", session=first)[1]["Head"] == combined
+    assert any(entry["ID"] == repo_id and entry["Head"] == combined
+               for entry in cli("repo", "list", session=first))
     invoke("agent", "start", "worker", "--task", "attached", "--repo", "primary",
            "--prompt", "still bound", session=first, ok=False)
     assert new() not in {first,second}
@@ -384,7 +405,8 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     invoke("relocate",first,str(moved),cwd=moved)
     assert cli("status",first,cwd=moved)["session"]["Project"]["Path"]==str(moved)
     assert git("rev-parse","--show-toplevel",cwd=tree)==str(tree)
-    assert cli("repo", "list", cwd=moved, session=first)[1]["Head"] == combined
+    assert any(entry["ID"] == repo_id and entry["Head"] == combined
+               for entry in cli("repo", "list", cwd=moved, session=first))
     assert (other/"README").read_text() == "second repository draft\n"
     assert (other/"asset").read_text() == "second repository asset\n"
     assert git("rev-parse", "HEAD", cwd=other) == main_base
