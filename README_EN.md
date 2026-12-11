@@ -8,10 +8,9 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
 ![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
-[![Release v0.2.0 Pre-release](https://img.shields.io/badge/release-v0.2.0_Pre--release-orange)](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
-Download **v0.2.0 Pre-release** and read the release notes on GitHub. [GitHub Release](https://github.com/jacketzc/AutoDev/releases/tag/v0.2.0)
+Downloads and release notes are available on the releases page. [GitHub Release](https://github.com/jacketzc/AutoDev/releases)
 
 ## Core goals
 
@@ -60,7 +59,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-From the source directory, run `scripts/package-linux-amd64.sh v0.2.0` to build the Linux amd64 archive. [Packaging script](scripts/package-linux-amd64.sh)
+From the source directory, run `scripts/package-linux-amd64.sh vMAJOR.MINOR.PATCH` to build the Linux amd64 archive. Use the CLI version defined in the source. [Packaging script](scripts/package-linux-amd64.sh)
 
 ### Work in a project
 
