@@ -16,7 +16,7 @@ Worker 和 Reviewer 通过官方 `dsh headless` 运行，分别使用原生 work
 
 只有用户级 `config.toml` 接受 `[agents.codex]` 和 `[agents.deepseek]` 的程序设置。`default_agent` 沿用原配置层级，新建时还可用 `--agent` 覆盖。恢复使用记录的后端，旧 Codex 会话兼容读取。Codex Worker 的原生子 Agent 默认关闭，可显式设置 `max_subagents_per_worker` 启用。
 
-`agent status` 显示活跃运行及每个任务、角色最近一次结束的摘要。`agent status RUN` 和 `agent result RUN` 可查询历次运行的完整状态、审查结论和日志路径。同一任务、Base 和 Head 上后续有效审查可覆盖之前的运行或格式故障，仍需处理实质发现及工作树版本异常。
+`agent status` 显示活跃运行及每个任务、角色最近一次结束的摘要。若最近一次无法恢复，`ResumeRun` 提供此前最近可恢复的运行 ID。可在 `autodev status SESSION_ID` 的 `executions` 查找更早的 ID，并用 `agent status RUN` 或 `agent result RUN` 查看详情。同一任务、Base 和 Head 上后续有效审查可覆盖之前的纯运行或格式故障，仍需处理原始审查证据中的发现及工作树异常。
 
 ## 用量
 

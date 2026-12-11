@@ -383,6 +383,9 @@ func runProcess(dir, id string, nfiles int) error {
 		return fail(errors.New("empty managed command"))
 	}
 	if err := verifyTree(s.Project, r.Tree); err != nil {
+		if r.Role == "reviewer" {
+			result.Dirty = true
+		}
 		return fail(err)
 	}
 	if err := runManagedProcess(dir, path, s, r, "", p, files, control, stopping, &result); err != nil {
@@ -392,13 +395,9 @@ func runProcess(dir, id string, nfiles int) error {
 		if s.Agent == codexAgent {
 			result.Thread, result.Turn, _ = executionEvents(filepath.Join(path, "stdout"), r.Resume)
 		}
-		result.Head, err = head(r.Tree)
-		if err != nil {
-			result.Issue = err.Error()
-			return nil
-		}
-		result.Dirty, err = dirty(r.Tree)
-		if err != nil {
+		if r.Role == "reviewer" {
+			checkReviewedTree(s.Project, r, &result)
+		} else if err := recordTreeState(r.Tree, &result); err != nil {
 			result.Issue = err.Error()
 			return nil
 		}
@@ -410,24 +409,54 @@ func runProcess(dir, id string, nfiles int) error {
 		if s.Agent == dshAgent {
 			readDSHResult(dir, s, r, p, files, control, stopping, &result)
 		} else if r.Role == "reviewer" {
-			switch {
-			case result.Head != r.Head || result.Dirty:
-				result.Issue = "reviewed tree changed during execution"
-			case !successfulTurn(result):
-				result.Issue = "review execution did not complete"
-			default:
-				message := filepath.Join(path, "message")
-				result.Review, err = readReview(message)
-				if err != nil {
-					result.Issue = "review output unavailable: " + err.Error()
-					if raw, err := os.ReadFile(message); err == nil {
-						result.ReviewConcern = hasReviewConcern(raw)
-					}
-				}
-			}
+			readCodexReview(path, &result)
 		}
 	}
 	return nil
+}
+
+func recordTreeState(tree string, result *Result) error {
+	var err error
+	result.Head, err = head(tree)
+	if err != nil {
+		return err
+	}
+	result.Dirty, err = dirty(tree)
+	return err
+}
+
+func checkReviewedTree(project Project, r Run, result *Result) bool {
+	err := verifyTree(project, r.Tree)
+	if err == nil {
+		err = recordTreeState(r.Tree, result)
+	}
+	if err != nil {
+		result.Dirty = true
+		result.Issue = "reviewed tree verification failed: " + err.Error()
+	} else if result.Head != r.Head || result.Dirty {
+		result.Issue = "reviewed tree changed during execution"
+	} else {
+		return true
+	}
+	return false
+}
+
+func readCodexReview(path string, result *Result) {
+	message := filepath.Join(path, "message")
+	if result.Issue == "" && successfulTurn(*result) {
+		review, err := readReview(message)
+		if err == nil {
+			result.Review = review
+			return
+		}
+		result.Issue = "review output unavailable: " + err.Error()
+	}
+	if result.Issue == "" {
+		result.Issue = "review execution did not complete"
+	}
+	if raw, err := os.ReadFile(message); err == nil {
+		result.ReviewConcern = hasReviewConcern(raw, nil)
+	}
 }
 
 func runManagedProcess(dir, path string, s Session, r Run, suffix string, p process, files []*os.File,

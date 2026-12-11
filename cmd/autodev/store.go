@@ -90,19 +90,20 @@ type Run struct {
 }
 
 type Result struct {
-	FormatIssue      string `json:",omitempty"`
-	FormatRepairExit *int   `json:",omitempty"`
-	ReviewConcern    bool   `json:",omitempty"`
-	Exit             int
-	Error            string
-	Thread           string
-	Turn             string
-	Head             string
-	Dirty            bool
-	Review           *Review
-	Issue            string
-	Stopped          bool
-	Finished         time.Time
+	FormatIssue             string `json:",omitempty"`
+	FormatRepairExit        *int   `json:",omitempty"`
+	FormatRepairTreeChecked bool   `json:",omitempty"`
+	ReviewConcern           bool   `json:",omitempty"`
+	Exit                    int
+	Error                   string
+	Thread                  string
+	Turn                    string
+	Head                    string
+	Dirty                   bool
+	Review                  *Review
+	Issue                   string
+	Stopped                 bool
+	Finished                time.Time
 }
 
 func xdg(key, fallback string) string {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -60,7 +61,7 @@ func integrateCommand(dir string, s Session, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := reviewDecision(dir, r, target, *review, *reason); err != nil {
+	if err := reviewDecision(dir, s.Agent, r, target, *review, *reason); err != nil {
 		return err
 	}
 	old, err := head(tree)
@@ -123,7 +124,7 @@ func integrateCommand(dir string, s Session, args []string) error {
 	return emit(map[string]string{"integrated": current, "source": target})
 }
 
-func reviewDecision(dir string, worker Run, target, reviewID, reason string) error {
+func reviewDecision(dir, backend string, worker Run, target, reviewID, reason string) error {
 	var blocking []RunStatus
 	var latestValid time.Time
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
@@ -141,7 +142,7 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 		if active(state) {
 			return errors.New("review for this revision is still active")
 		}
-		if !usableReview(state) {
+		if !usableReview(dir, backend, state) {
 			blocking = append(blocking, state)
 			continue
 		}
@@ -168,7 +169,7 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 		if state.Result != nil && state.Result.Finished.After(failedAt) {
 			failedAt = state.Result.Finished
 		}
-		if latestValid.After(failedAt) && reviewRetryable(state) {
+		if latestValid.After(failedAt) && reviewRetryable(state) && !reviewEvidenceBlocks(dir, backend, state, nil) {
 			continue
 		}
 		if !hasDisposition(state.ID) {
@@ -187,7 +188,7 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 		if err != nil {
 			return err
 		}
-		passed := usableReview(state) &&
+		passed := usableReview(dir, backend, state) &&
 			(state.Result.Review.Verdict == "PASS" || state.Result.Review.Verdict == "PASS_WITH_NOTES")
 		if !passed && !hasDisposition(reviewID) {
 			return errors.New("review has no usable passing result or disposition")
@@ -199,9 +200,10 @@ func reviewDecision(dir string, worker Run, target, reviewID, reason string) err
 	return nil
 }
 
-func usableReview(state RunStatus) bool {
+func usableReview(dir, backend string, state RunStatus) bool {
 	r := state.Result
-	return r != nil && r.Review != nil && !r.ReviewConcern && !r.Dirty && r.Head == state.Head && successfulTurn(*r)
+	return r != nil && r.Review != nil && !r.ReviewConcern && !r.Dirty && r.Head == state.Head && successfulTurn(*r) &&
+		(backend != dshAgent || r.FormatIssue == "" || !reviewEvidenceBlocks(dir, backend, state, r.Review))
 }
 
 func reviewRetryable(state RunStatus) bool {
@@ -209,13 +211,83 @@ func reviewRetryable(state RunStatus) bool {
 	if r == nil {
 		return state.Status == "interrupted"
 	}
-	if r.Review != nil || r.ReviewConcern || r.Dirty || (r.Head != "" && r.Head != state.Head) ||
-		strings.HasPrefix(r.Issue, "reviewed tree changed") {
+	if r.Review != nil || r.ReviewConcern || r.Dirty || (r.Head != "" || r.Thread != "") && r.Head != state.Head ||
+		strings.HasPrefix(r.Issue, "reviewed tree ") {
 		return false
 	}
 	return r.FormatIssue != "" || r.Stopped || r.Error != "" ||
 		(r.Head == state.Head && (r.Exit != 0 || r.Turn != "turn.completed" ||
 			strings.HasPrefix(r.Issue, "review output unavailable:")))
+}
+
+// Recheck native evidence before ignoring a fault. Older results may have
+// stopped before persisting findings or a post-repair tree snapshot.
+func reviewEvidenceBlocks(dir, backend string, state RunStatus, repaired *Review) bool {
+	path := runDir(dir, state.ID)
+	stdout := filepath.Join(path, "stdout")
+	result := state.Result
+	thread := ""
+	if result != nil {
+		thread = result.Thread
+	} else if _, err := os.Stat(filepath.Join(path, "result.json")); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	switch backend {
+	case codexAgent:
+		in, err := os.Open(stdout)
+		if err == nil {
+			defer in.Close()
+			id, _, _, err := scanCodexExecution(in, state.Resume)
+			if err != nil || thread != "" && id != thread {
+				return true
+			}
+		} else if !errors.Is(err, os.ErrNotExist) || thread != "" {
+			return true
+		}
+		raw, err := os.ReadFile(filepath.Join(path, "message"))
+		return err != nil && !errors.Is(err, os.ErrNotExist) || hasReviewConcern(raw, nil)
+	case dshAgent:
+		id, first, anomaly := dshReviewEvidence(stdout, state.Run, repaired != nil)
+		if anomaly || thread != "" && id != thread || hasReviewConcern([]byte(first), repaired) {
+			return true
+		}
+		repair := state.Run
+		repair.Resume = id
+		repairLog := stdout + ".format-repair"
+		retryID, final, anomaly := dshReviewEvidence(repairLog, repair, repaired != nil)
+		if anomaly || retryID != "" && retryID != id {
+			return true
+		}
+		if repaired != nil {
+			parsed, err := parseDSHReview(final)
+			return id == "" || retryID == "" || err != nil || !reflect.DeepEqual(parsed, repaired)
+		}
+		if result == nil || !result.FormatRepairTreeChecked {
+			_, err := os.Stat(repairLog)
+			if !errors.Is(err, os.ErrNotExist) || result != nil && result.FormatRepairExit != nil {
+				return true
+			}
+		}
+		return hasReviewConcern([]byte(final), nil)
+	default:
+		return true
+	}
+}
+
+func dshReviewEvidence(path string, r Run, requireFinal bool) (id, final string, anomalous bool) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", false
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return "", "", true
+	}
+	if info.Size() == 0 {
+		return "", "", false
+	}
+	var last string
+	id, final, err = scanDSHExecution(path, r, &last)
+	return id, final, id == "" || err != nil && (requireFinal || last == "final")
 }
 
 type cleanItem struct{ Path, Task, Outcome, Reason string }

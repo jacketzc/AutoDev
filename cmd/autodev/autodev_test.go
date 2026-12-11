@@ -149,7 +149,7 @@ func TestReviewRetryRequiresLaterExactReview(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := reviewDecision(dir, worker, first.Head, "", ""); (err == nil) != tc.allow {
+			if err := reviewDecision(dir, codexAgent, worker, first.Head, "", ""); (err == nil) != tc.allow {
 				t.Fatalf("review decision: %v", err)
 			}
 		})

@@ -11,6 +11,12 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	path := runDir(dir, r.ID)
 	id, final, err := readDSHExecution(filepath.Join(path, "stdout"), r)
 	result.Thread = id
+	if r.Role == "reviewer" {
+		result.ReviewConcern = hasReviewConcern([]byte(final), nil)
+		if result.Issue != "" {
+			return
+		}
+	}
 	switch {
 	case err != nil:
 		result.Issue = err.Error()
@@ -27,16 +33,12 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 		}
 		return
 	}
-	if result.Head != r.Head || result.Dirty {
-		result.Issue = "reviewed tree changed during execution"
-		return
-	}
 	result.Review, err = parseDSHReview(final)
 	if err == nil {
+		result.ReviewConcern = false
 		return
 	}
 	result.FormatIssue = err.Error()
-	result.ReviewConcern = hasReviewConcern([]byte(final))
 	result.Issue = "review format repair did not complete"
 	if stopping() {
 		result.Stopped = true
@@ -67,34 +69,43 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	// next native invocation.
 	correction := Result{Exit: -1}
 	err = runManagedProcess(dir, path, s, repair, ".format-repair", runner, files, control, stopping, &correction)
+	finishDSHReviewRepair(path, s.Project, repair, final, correction, err, result)
+}
+
+func finishDSHReviewRepair(path string, project Project, repair Run, draft string, correction Result, runErr error, result *Result) {
 	result.FormatRepairExit = &correction.Exit
 	result.Stopped = correction.Stopped
+	clean := checkReviewedTree(project, repair, result)
+	result.FormatRepairTreeChecked = true
+	same, final, err := readDSHExecution(filepath.Join(path, "stdout.format-repair"), repair)
+	result.ReviewConcern = result.ReviewConcern || hasReviewConcern([]byte(final), nil)
+	if !clean {
+		return
+	}
 	if correction.Stopped {
 		result.Issue = "review format repair stopped"
 		return
 	}
+	if runErr != nil {
+		result.Issue = runErr.Error()
+		return
+	}
 	if err != nil {
 		result.Issue = err.Error()
 		return
 	}
-	same, final, err := readDSHExecution(filepath.Join(path, "stdout.format-repair"), repair)
-	if err != nil {
-		result.Issue = err.Error()
-		return
-	}
-	if correction.Exit != 0 || same != id {
-		return
-	}
-	current, err := head(r.Tree)
-	if err != nil || current != r.Head || cleanTree(r.Tree) != nil {
-		result.Issue = "reviewed tree changed during format repair"
+	if correction.Exit != 0 || same != repair.Resume {
 		return
 	}
 	result.Review, err = parseDSHReview(final)
 	if err != nil {
-		result.ReviewConcern = result.ReviewConcern || hasReviewConcern([]byte(final))
 		result.Issue = fmt.Sprintf("invalid review after one format repair: %v", err)
 		return
 	}
-	result.Issue = ""
+	result.ReviewConcern = hasReviewConcern([]byte(draft), result.Review)
+	if result.ReviewConcern {
+		result.Issue = "review format repair did not preserve the original findings or blocking verdict"
+	} else {
+		result.Issue = ""
+	}
 }

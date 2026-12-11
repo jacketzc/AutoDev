@@ -227,6 +227,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
                     "Verdict":"PASS","Exit":0,"Logs":str(sessions/first/"runs"/good)}
     assert all(state["ID"] not in {bad,same_head,challenged} for state in summaries)
     assert cli("agent","result",bad,session=first)["execution"]["Result"]["Review"]["Findings"]
+    assert bad in {state["ID"] for state in cli("status",first)["executions"]}
     preview=cli("preview","start","--source","--","sleep","18",session=first)["id"]
     assert "resource_busy" in invoke("git","integrate","--from",fixed,"--review",good,session=first,ok=False)
     cli("preview","stop",preview,session=first)

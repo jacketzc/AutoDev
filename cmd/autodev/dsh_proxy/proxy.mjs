@@ -17,7 +17,7 @@ const commands = {
 
 const help = `Pass each CLI argument as a separate string. Use run IDs from actual tool responses.
 Start implementation: ["agent","start","worker","--task","feature","--prompt","Implement the feature and run its tests."]
-Wait and inspect: ["agent","wait","--timeout","60s","WORKER_RUN"]. Use ["agent","status"] for active runs and latest handoffs, and ["agent","result","WORKER_RUN"] for full details and logs.
+Wait and inspect: ["agent","wait","--timeout","60s","WORKER_RUN"]. Use ["agent","status"] for active runs and latest handoffs. ResumeRun points to an earlier resumable run. Use ["agent","result","WORKER_RUN"] for full details and logs. The local CLI command autodev status SESSION_ID lists older run IDs under executions.
 If Git writes are refused, inspect the worktree and hand off explicit paths: ["agent","capture","WORKER_RUN","--commit-message","Implement feature","--","path/to/file"].
 Review the exact result: ["agent","start","reviewer","--for","WORKER_RUN","--prompt","Review the requirement and the exact change."]
 Repair and re-review: ["agent","resume","WORKER_RUN","--fix","--prompt","Current defect and related regression evidence"] and ["agent","resume","REVIEWER_RUN","--for","CORRECTED_WORKER_RUN","--prompt","Open findings and relevant evidence"].

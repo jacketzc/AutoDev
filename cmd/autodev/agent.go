@@ -158,13 +158,27 @@ func annotateAgentRecovery(dir, backend string, state *RunStatus) {
 	result := state.Result
 	missingTerminal := result != nil && result.Turn != "turn.completed" && result.Turn != "turn.failed"
 	formatIncomplete := result != nil && result.FormatIssue != "" && result.Review == nil
-	if result == nil || missingTerminal || formatIncomplete {
+	if resultNativeID(backend, *state) == "" || missingTerminal || formatIncomplete {
 		recovery := inspectNativeRecovery(dir, backend, state.Run)
 		state.Recovery = &recovery
 	}
 	if missingTerminal && result.Error == "" && !result.Stopped {
 		state.Issue = "no validated native terminal event; cause unknown; inspect execution logs before retrying"
 	}
+}
+
+func resultNativeID(backend string, state RunStatus) string {
+	if state.Result == nil {
+		return ""
+	}
+	id := state.Result.Thread
+	if state.Resume != "" && id != state.Resume {
+		return ""
+	}
+	if backend == codexAgent && threadID.MatchString(id) || backend == dshAgent && validDSHSessionID(id) {
+		return id
+	}
+	return ""
 }
 
 type agentSummary struct {
@@ -176,11 +190,11 @@ type agentSummary struct {
 	Issue            string `json:",omitempty"`
 	NativeID         string `json:",omitempty"`
 	LastEvent        string `json:",omitempty"`
+	ResumeRun        string `json:",omitempty"`
 	Logs             string
 }
 
-func summarizeAgent(dir, backend string, state RunStatus) agentSummary {
-	annotateAgentRecovery(dir, backend, &state)
+func summarizeAgent(dir string, state RunStatus) agentSummary {
 	summary := agentSummary{ID: state.ID, Role: state.Role, Task: state.Task, Status: state.Status,
 		Head: state.Head, Issue: state.Issue, Logs: runDir(dir, state.ID)}
 	if r := state.Result; r != nil {
@@ -243,6 +257,10 @@ func statuses(dir, backend string, ids, roles []string, resultOnly bool) error {
 			states = append(states, state)
 		}
 	}
+	return emit(agentSummaries(dir, backend, states))
+}
+
+func agentSummaries(dir, backend string, states []RunStatus) []agentSummary {
 	sort.SliceStable(states, func(i, j int) bool {
 		if active(states[i]) != active(states[j]) {
 			return active(states[i])
@@ -250,19 +268,35 @@ func statuses(dir, backend string, ids, roles []string, resultOnly bool) error {
 		return states[i].Started.After(states[j].Started)
 	})
 	summaries := make([]agentSummary, 0, len(states))
-	seen := map[[2]string]bool{}
-	for _, state := range states {
-		// Keep current activity and the latest completed handoff per task and role.
-		if !active(state) {
-			key := [2]string{state.Task, state.Role}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-		}
-		summaries = append(summaries, summarizeAgent(dir, backend, state))
+	type handoffSummary struct {
+		index     int
+		resumable bool
 	}
-	return emit(summaries)
+	handoff := map[[2]string]handoffSummary{}
+	for _, state := range states {
+		if active(state) {
+			summaries = append(summaries, summarizeAgent(dir, state))
+			continue
+		}
+		key := [2]string{state.Task, state.Role}
+		entry, seen := handoff[key]
+		if seen && entry.resumable {
+			continue
+		}
+		annotateAgentRecovery(dir, backend, &state)
+		resumable := resultNativeID(backend, state) != "" || state.Recovery != nil && state.Recovery.NativeID != ""
+		if seen {
+			if resumable {
+				summaries[entry.index].ResumeRun = state.ID
+				entry.resumable = true
+				handoff[key] = entry
+			}
+			continue
+		}
+		handoff[key] = handoffSummary{index: len(summaries), resumable: resumable}
+		summaries = append(summaries, summarizeAgent(dir, state))
+	}
+	return summaries
 }
 
 func stopSelected(dir string, args, roles []string) error {
@@ -360,9 +394,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			return errors.New("execution is still active")
 		}
 		r.Role, r.Task, r.Tree, r.Base, r.Head, r.From, r.Round = old.Role, old.Task, old.Tree, old.Base, old.Head, old.From, old.Round
-		if prior.Result != nil && (old.Resume == "" || prior.Result.Thread == old.Resume) {
-			r.Resume = prior.Result.Thread
-		}
+		r.Resume = resultNativeID(s.Agent, prior)
 		if r.Resume == "" {
 			r.Resume = inspectNativeRecovery(dir, s.Agent, old).NativeID
 		}

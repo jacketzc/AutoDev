@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,20 +65,37 @@ type Review struct {
 
 // Invalid reports can still contain a blocking verdict or findings. Preserve
 // those for explicit disposition instead of treating them as format-only.
-func hasReviewConcern(raw []byte) bool {
-	var report struct {
-		Verdict  string
-		Findings []json.RawMessage
+func hasReviewConcern(raw []byte, repaired *Review) bool {
+	text := strings.TrimSpace(string(raw))
+	if body, ok := strings.CutPrefix(text, "```json\n"); ok {
+		text = strings.TrimSuffix(body, "```")
 	}
-	if json.Unmarshal(raw, &report) != nil {
+	var report struct {
+		Verdict  json.RawMessage
+		Findings json.RawMessage
+	}
+	if json.Unmarshal([]byte(text), &report) != nil {
 		return false
 	}
-	switch report.Verdict {
+	verdict := dshJSONString(report.Verdict)
+	switch verdict {
 	case "CHANGES_REQUIRED", "NEEDS_HUMAN", "BLOCKED":
-		return true
-	default:
-		return len(report.Findings) > 0
+		if repaired == nil || repaired.Verdict != verdict {
+			return true
+		}
 	}
+	var findings []json.RawMessage
+	if len(report.Findings) > 0 && json.Unmarshal(report.Findings, &findings) != nil {
+		return true
+	}
+	for _, raw := range findings {
+		var finding Finding
+		if repaired == nil || json.Unmarshal(raw, &finding) != nil ||
+			!slices.Contains(repaired.Findings, finding) {
+			return true
+		}
+	}
+	return false
 }
 
 func readReview(path string) (*Review, error) {
@@ -124,6 +142,11 @@ func executionEvents(path, expected string) (id, turn, last string) {
 		return "", "", ""
 	}
 	defer in.Close()
+	id, turn, last, _ = scanCodexExecution(in, expected)
+	return
+}
+
+func scanCodexExecution(in io.Reader, expected string) (id, turn, last string, err error) {
 	reader := bufio.NewReader(in)
 	for {
 		line, readErr := reader.ReadBytes('\n')
@@ -131,23 +154,23 @@ func executionEvents(path, expected string) (id, turn, last string) {
 		if json.Unmarshal(line, &e) == nil {
 			switch e.Type {
 			case "thread.started":
-				if threadID.MatchString(e.Thread) {
-					if (expected != "" && expected != e.Thread) || (id != "" && id != e.Thread) {
-						return "", "", "thread.started"
-					}
-					id, last = e.Thread, e.Type
+				if !threadID.MatchString(e.Thread) || (expected != "" && expected != e.Thread) || (id != "" && id != e.Thread) {
+					return "", "", "thread.started", errors.New("Codex native thread identity mismatch")
 				}
+				id, last = e.Thread, e.Type
 			case "turn.started", "turn.failed", "turn.completed":
 				turn, last = e.Type, e.Type
 			case "item.started", "item.updated", "item.completed", "error":
 				last = e.Type
 			}
 		}
+		if errors.Is(readErr, io.EOF) {
+			return id, turn, last, nil
+		}
 		if readErr != nil {
-			break
+			return id, turn, last, readErr
 		}
 	}
-	return id, turn, last
 }
 
 func agentCommand(dir string, r Run, c Config) []string {

@@ -58,6 +58,8 @@ Use --file FILE instead of --prompt to read an ordinary task file.
 On start, omitted --model uses the native Codex default or the AutoDev DSH profile default (` + dshProfileDefaultModel + `).
 Omitted --effort uses the backend default on start. Resume inherits omitted settings.
 Status lists active runs and the latest handoff per task and role. Use status RUN or result RUN for full details and logs.
+ResumeRun points to an earlier resumable run when the latest handoff has no native ID.
+Find older run IDs under executions in autodev status SESSION_ID.
 Resume inactive runs with the current request, or start a replacement Worker with the same --task.
 Use --fix or --remedy only for code defects.
 For a review retry on the same target, omit --for. For standalone integration review use
