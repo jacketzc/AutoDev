@@ -994,7 +994,9 @@ func recoverableWorker(dir string, task Task) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	if state.Captured != "" || state.Result != nil && successfulTurn(*state.Result) {
+	result := state.Result
+	completed := result != nil && successfulTurn(*result)
+	if state.Captured != "" || completed && (last.Round > 0 || result.Head != "" && result.Head != last.Base) {
 		return Run{}, errors.New("a completed Worker result requires --fix or --remedy for further Worker repair")
 	}
 	return last, nil
