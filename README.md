@@ -75,6 +75,8 @@ autodev
 
 正常退出后，AutoDev 会显示带会话 ID 的恢复命令。也可以在目标项目中执行 `autodev status` 查找会话，再用 `autodev resume [id]` 恢复。
 
+同一会话可由 Proxy 用 `autodev repo add PATH` 关联其他 Git 仓库，用 `autodev repo list` 查看仓库 ID 和各自的集成工作树。有关联仓库后，如果任务或运行记录无法确定仓库，请在新建 Worker、独立审查、启动候选或记录提交时指定 `--repo ID_OR_PATH`。初始仓库用 `--repo primary`。DSH 通过原生 `autodev_managed` 工具使用这些操作。
+
 ### DeepSeek Harness
 
 ```sh

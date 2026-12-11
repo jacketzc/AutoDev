@@ -75,6 +75,8 @@ Describe the goal in the native agent terminal or ask the Proxy to read an exist
 
 On normal terminal exit, AutoDev prints a resume command with the session ID. You can also run `autodev status` to find a session and `autodev resume [id]` to reopen it.
 
+The Proxy can attach another Git repository with `autodev repo add PATH` and list repository IDs and integration worktrees with `autodev repo list`. In a multi-repository session, pass `--repo ID_OR_PATH` when creating a Worker, starting a standalone review or preview, or recording a commit whose repository cannot be inferred from a task or run. Use `--repo primary` for the initial repository. DSH uses the native `autodev_managed` tool for these operations.
+
 ### DeepSeek Harness
 
 ```sh

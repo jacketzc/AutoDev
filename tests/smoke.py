@@ -386,6 +386,26 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         proxy.communicate(timeout=15)
         assert proxy.returncode == 0
 
+    # Even the current directory and a shared Git object cannot select a repository.
+    ambiguous = [
+        ("agent", "start", "worker", "--task", "ambiguous", "--prompt", "WORKS"),
+        ("agent", "start", "reviewer", "--head", "HEAD", "--base", "HEAD", "--prompt", "review"),
+        ("agent", "start", "reviewer", "--task", "unknown", "--head", "HEAD", "--base", "HEAD",
+         "--prompt", "review"),
+        ("preview", "start", "--", "true"),
+        ("session", "record", "--kind", "disposition", "--commit", main_base, "--text", "ambiguous"),
+        ("session", "record", "--kind", "disposition", "--task", "unknown",
+         "--commit", main_base, "--text", "ambiguous"),
+    ]
+    for args in ambiguous:
+        assert "specify --repo" in invoke(*args, cwd=checkout, session=first, ok=False)
+    assert not (sessions/first/"tasks/ambiguous.json").exists()
+    primary = cli("preview", "start", "--repo", "primary", "--", "true", session=first)
+    assert preview_wait(first, primary["id"])["Tree"] == str(tree)
+    cli("session", "record", "--kind", "requirement", "--text", "Session-wide note", session=first)
+    cli("session", "record", "--kind", "disposition", "--repo", "primary", "--commit", "HEAD",
+        "--text", "Explicit repository", session=first)
+
     # Both repositories initially share the same Git objects. Routing must
     # follow task ownership even when the wrong repository also has the base.
     invoke("agent", "start", "worker", "--task", "wrong-base", "--repo", repo_id,
@@ -423,9 +443,14 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         "--text", "Verified scope", session=first)
     invoke("session", "record", "--kind", "disposition", "--run", revised, "--repo", "primary",
            "--commit", combined, "--text", "Wrong scope", session=first, ok=False)
+    cli("session", "record", "--kind", "disposition", "--task", "attached", "--commit", "HEAD",
+        "--text", "Inferred task repository", session=first)
     standalone = cli("agent", "start", "reviewer", "--base", main_base, "--head", combined,
-                     "--repo", repo_id, "--prompt", "Review integration", session=first)["id"]
-    assert wait(first, standalone)["Result"]["Review"]["Verdict"] == "PASS"
+                     "--task", "attached", "--prompt", "Review integration", session=first)["id"]
+    observed = wait(first, standalone)
+    assert observed["Tree"] == str(checkout) and observed["Result"]["Review"]["Verdict"] == "PASS"
+    assert any(n["Text"] == "Inferred task repository" and n["Commit"] == combined and n["Repo"] == repo_id
+               for n in cli("status", first)["notes"])
     candidate = cli("preview", "start", "--repo", repo_id, "--", "sh", "-c",
                     "test -f attached.txt", session=first)
     assert candidate["commit"] == combined and preview_wait(first, candidate["id"])["Result"]["Exit"] == 0
@@ -440,6 +465,8 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
 
     draft_run = start(first, "attached-draft", "NO_COMMIT", "--repo", repo_id)
     draft_tree = Path(wait(first, draft_run)["Tree"])
+    replacement = wait(first, start(first, "attached-draft", "NO_COMMIT"))
+    assert replacement["Repo"] == repo_id and replacement["Tree"] == str(draft_tree)
     assert (draft_tree/"attached-draft.txt").exists()
     nested_source = draft_tree/"nested-repository"
     git("clone", "--quiet", str(repo), str(nested_source))

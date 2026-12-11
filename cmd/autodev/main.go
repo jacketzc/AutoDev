@@ -57,8 +57,9 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   desktop grant --scope TEXT       only after temporary Human consent, or when session mode applies
   desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
   desktop revoke
-Use --repo ID_OR_PATH for a new Worker task, standalone review, preview start, or session record.
-The initial repository is the default and can be selected with --repo primary.
+In multi-repository sessions, specify --repo ID_OR_PATH when the task or run does not
+identify the repository for a new Worker, standalone review, preview start, or --commit record.
+Use --repo primary for the initial repository.
 Use --file FILE instead of --prompt to read an ordinary task file.
 On start, omitted --model uses the native Codex default or the AutoDev DSH profile default (` + dshProfileDefaultModel + `).
 Omitted --effort uses the backend default on start. Resume inherits omitted settings.

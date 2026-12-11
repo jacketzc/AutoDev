@@ -38,6 +38,9 @@ func (s Session) repoID(common string) (string, bool) {
 }
 
 func (s Session) selectRepo(value string) (string, error) {
+	if value == "" && len(s.Repos) != 0 {
+		return "", errors.New("specify --repo ID_OR_PATH in a multi-repository session (use repo list)")
+	}
 	if value == "" || value == "primary" {
 		return "", nil
 	}

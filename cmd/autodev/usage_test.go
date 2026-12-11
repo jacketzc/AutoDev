@@ -48,9 +48,9 @@ func TestSessionUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	run := func(id, role, task, resume, observed, tree string) {
+	run := func(id, role, task, resume, observed, tree, repo string) {
 		t.Helper()
-		r := Run{ID: id, Role: role, Task: task, Resume: resume, Tree: tree, Started: created,
+		r := Run{ID: id, Role: role, Task: task, Resume: resume, Tree: tree, Repo: repo, Started: created,
 			Prompt: "SECRET_PROMPT", Args: []string{"SECRET_ARGS"}, Model: "requested-model", Effort: "high"}
 		data, err := json.Marshal(r)
 		if err != nil {
@@ -81,10 +81,10 @@ func TestSessionUsage(t *testing.T) {
 	const context = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"native-model\",\"effort\":\"medium\",\"instructions\":\"SECRET_TURN\"}}\n"
 
 	tree := workerTree(dir, "work")
-	run("start", "worker", "work", "", worker, tree)
-	run("interrupted", "worker", "work", worker, "", tree)
-	run("review", "reviewer", "work", "", reviewer, integration(dir))
-	run("conflict", "reviewer", "", reviewer, unrelated, integration(dir))
+	run("start", "worker", "work", "", worker, tree, "")
+	run("interrupted", "worker", "work", worker, "", tree, "")
+	run("review", "reviewer", "work", "", reviewer, integration(dir), "")
+	run("conflict", "reviewer", "", reviewer, unrelated, integration(dir), "")
 	rollout(proxy, integration(dir), start+snapshot(20, 8, 5, 2)+end, false)
 	rollout(oldProxy, integration(dir), start+snapshot(4, 0, 1, 0)+end, true)
 	rollout(worker, tree, start+context+snapshot(100, 70, 8, 2)+end+start+snapshot(160, 95, 18, 5)+"{\"type\":", false)
@@ -119,6 +119,38 @@ func TestSessionUsage(t *testing.T) {
 	if duplicate.Roles["proxy"].Total == nil || *duplicate.Roles["proxy"].Total != 5 || len(duplicate.Threads[1].Issues) == 0 {
 		t.Fatal("potentially overlapping native rollouts were included")
 	}
+
+	t.Run("associated repository", func(t *testing.T) {
+		const (
+			attachedWorker = "71111111-1111-4111-a111-111111111111"
+			attachedReview = "81111111-1111-4111-a111-111111111111"
+			wrongCheckout  = "91111111-1111-4111-a111-111111111111"
+		)
+		multi := report
+		multi.Version = 3
+		multi.Project.Common = "/primary/.git"
+		common := "/attached/.git"
+		repo := hashKey(common)
+		multi.Repos = map[string]Project{repo: {Common: common}}
+		tree := workerTree(dir, "attached")
+		run("attached-start", "worker", "attached", "", attachedWorker, tree, repo)
+		run("attached-resume", "worker", "attached", attachedWorker, attachedWorker, tree, repo)
+		run("attached-review", "reviewer", "attached", "", attachedReview, repoTree(dir, repo), repo)
+		run("wrong-checkout", "reviewer", "", "", wrongCheckout, repoTree(dir, repo), repo)
+		rollout(attachedWorker, tree, start+snapshot(12, 2, 2, 0)+end, false)
+		rollout(attachedReview, repoTree(dir, repo), start+snapshot(10, 0, 3, 0)+end, false)
+		rollout(wrongCheckout, integration(dir), start+snapshot(900, 0, 1, 0)+end, false)
+		got := usageTestReport(t, dir, multi)
+		for role, total := range map[string]uint64{"worker": 192, "reviewer": 13} {
+			if actual := got.Roles[role].Total; actual == nil || *actual != total {
+				t.Fatalf("unexpected %s usage: %+v", role, got.Roles[role])
+			}
+		}
+		wrong := slices.IndexFunc(got.Threads, func(thread *usageThread) bool { return thread.ID == wrongCheckout })
+		if wrong < 0 || got.Threads[wrong].Observed.Total != nil || len(got.Threads[wrong].Issues) == 0 {
+			t.Fatalf("unexpected attribution for the attached review with a primary checkout: %+v", got.Threads)
+		}
+	})
 
 	report.Agent = dshAgent
 	if dsh := usageTestReport(t, dir, report); dsh.Coverage != "unknown" || dsh.Observed.Total != nil ||

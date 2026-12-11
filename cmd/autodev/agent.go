@@ -402,10 +402,15 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			return errors.New("a resumed thread keeps its logical task")
 		}
 	}
-	repo, err := s.selectRepo(o.repo)
-	if err != nil {
-		return err
+	var repo string
+	var err error
+	if o.repo != "" {
+		repo, err = s.selectRepo(o.repo)
+		if err != nil {
+			return err
+		}
 	}
+	inferred := operation == "resume"
 	switch r.Role {
 	case "worker":
 		if !identifier.MatchString(r.Task) || r.Task == "integration" {
@@ -419,7 +424,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			if operation == "resume" && r.Repo != bound || o.repo != "" && repo != bound {
 				return errors.New("a Worker task keeps its repository")
 			}
-			repo = bound
+			repo, inferred = bound, true
 		} else if operation == "resume" || !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -450,7 +455,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			if o.task != "" && o.task != worker.Task || operation == "resume" && (r.Task != worker.Task || r.Repo != worker.Repo) {
 				return errors.New("keep the same task and repository when resuming a review")
 			}
-			r.Repo = worker.Repo
+			r.Repo, inferred = worker.Repo, true
 			r.Tree, r.Base, r.Task, r.From = worker.Tree, worker.Base, worker.Task, worker.ID
 			r.Head, err = workerResult(dir, s, worker, state)
 			if err != nil {
@@ -464,7 +469,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 			if r.Task != "" {
 				bound, err := taskRepo(dir, r.Task)
 				if err == nil {
-					r.Repo = bound
+					r.Repo, inferred = bound, true
 				} else if !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
@@ -476,6 +481,11 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		}
 	default:
 		return errors.New("role must be worker or reviewer")
+	}
+	if o.repo == "" && !inferred {
+		if _, err := s.selectRepo(""); err != nil {
+			return err
+		}
 	}
 	project, err := s.repository(r.Repo)
 	if err != nil {
@@ -905,9 +915,13 @@ func sessionCommand(dir string, s Session, args []string) error {
 		default:
 			return errors.New("invalid record kind")
 		}
-		repo, err := s.selectRepo(*selector)
-		if err != nil {
-			return err
+		var repo string
+		if *selector != "" {
+			var err error
+			repo, err = s.selectRepo(*selector)
+			if err != nil {
+				return err
+			}
 		}
 		inferred := false
 		if *run != "" {
@@ -929,12 +943,17 @@ func sessionCommand(dir string, s Session, args []string) error {
 				if (inferred || *selector != "") && bound != repo {
 					return errors.New("record repository does not match the task")
 				}
-				repo = bound
+				repo, inferred = bound, true
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
 		if *revision != "" {
+			if *selector == "" && !inferred {
+				if _, err := s.selectRepo(""); err != nil {
+					return err
+				}
+			}
 			tree := repoTree(dir, repo)
 			if err := verifyIntegration(dir, s, repo); err != nil {
 				return err

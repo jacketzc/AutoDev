@@ -8,6 +8,12 @@ Worker 和 Reviewer 共享 `codex exec` 执行层。Worker 使用目标 Worktree
 
 各个 Worker 有独立 Worktree，创建时绑定实际 Commit。Worker 完成但原生沙盒禁止写入 Git 元数据时，Proxy 可在检查文件后对一次 `agent capture RUN --commit-message MESSAGE -- PATHS` 申请原生权限。该命令只提交指定路径并记录准确版本，裸 `agent capture RUN` 仍可登记已完成的提交。复审修订版时，`agent resume REVIEWER_RUN --for CORRECTED_WORKER_RUN --prompt TEXT` 在原独立线程中检查新的精确目标。默认从最新集成 HEAD 开始，也可指定适用基线。集成选择记录的精确版本，按基线范围执行 Git cherry-pick。冲突保留原生状态，可在确认解决并重验后使用 `git integrate ... --resolved HEAD` 登记结果。若回到原 HEAD，显式 `--retry` 可重试先前的同一集成。集成记录仅反映本地成果。认可与正式交付权限用不同记录，目标变化与中断恢复由 Proxy 核对实际 Git 状态后决定。
 
+## 会话级多仓库
+
+`repo add PATH` 按 Git 共享元数据识别仓库，各仓库有独立集成工作树。同一仓库重复关联会复用已记录的基线和工作树。关联仅在本会话中有效。用 `repo list` 查找仓库 ID，`primary` 指初始仓库。
+
+单仓库会话可省略 `--repo`。多仓库会话中，新建 Worker、独立审查、启动候选和带 `--commit` 的记录，若无法从已有 Task 或 Run 确定归属，就必须指定 `--repo ID_OR_PATH`。返工、复审、捕获、集成及候选重启沿用任务或运行的归属。无版本的会话级记录可省略仓库。Codex 用量仍按核实了工作树归属的原生线程汇总。
+
 ## DeepSeek Harness
 
 `--agent deepseek` 选择固定版本的 DSH TUI，通过小型 Cordis 插件绑定原生 Agent、Session、集成目录和本次启动。变更类受管工具先走原生审批，再用一次性调用凭据进入相同的 AutoDev 操作。切换到其他原生角色或失效的绑定不能发起受管调用。已经接纳的独立 Runner 继续使用 AutoDev 的槽位、日志和停止机制。
