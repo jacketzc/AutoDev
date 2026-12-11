@@ -129,6 +129,35 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             cli("agent","stop",hold,session=session)
             assert wait(session,hold)["Result"]["Stopped"]
 
+    incomplete=start(third,"incomplete","MISSING_TERMINAL","--model","fixture-model","--effort","low")
+    missing=wait(third,incomplete)
+    logs=sessions/third/"runs"/incomplete
+    assert missing["Status"]=="finished" and missing["Result"]["Exit"]==0 and not missing["Result"]["Turn"].endswith("completed")
+    assert missing["Recovery"]=={"Backend":"codex","NativeID":missing["Result"]["Thread"],
+                                  "LastEvent":"item.completed","Logs":str(logs)}
+    assert (logs/"message").read_text()=="Ran a fixture check."
+    assert "usable worker HEAD" in invoke("agent","start","reviewer","--for",incomplete,"--prompt","review",
+                                         session=third,ok=False)
+    # Simulate a lost Runner result, leaving the native evidence intact.
+    (logs/"result.json").unlink()
+    interrupted=cli("agent","status",incomplete,session=third)["execution"]
+    assert interrupted["Status"]=="interrupted" and "cause unknown" in interrupted["Issue"]
+    assert interrupted["Recovery"]==missing["Recovery"] and "Result" not in interrupted
+    listed=next(state for state in cli("agent","status",session=third) if state["ID"]==incomplete)
+    assert listed=={key:value for key,value in interrupted.items() if key!="Recovery"}
+    assert cli("agent","result",incomplete,session=third)["execution"]==interrupted
+    assert cli("agent","wait","--any",incomplete,session=third)==interrupted
+    retry=cli("agent","resume",incomplete,"--effort","high","--prompt","RECOVERED_HOLD",session=third)["id"]
+    try:
+        duplicate=invoke("agent","resume",incomplete,"--prompt","duplicate",session=third,ok=False)
+        assert "resource_busy" in duplicate
+    finally:
+        cli("agent","stop",retry,session=third)
+        stopped=wait(third,retry)
+    assert stopped["Result"]["Stopped"] and stopped["Round"]==0
+    assert stopped["Resume"]==missing["Recovery"]["NativeID"]
+    assert stopped["Model"]=="fixture-model" and stopped["Effort"]=="high"
+
     handoff=start(third,"handoff","NO_COMMIT")
     dirty=wait(third,handoff)
     assert dirty["Result"]["Dirty"] and dirty["Result"]["Head"]==dirty["Base"]
@@ -167,10 +196,18 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     fixed=cli("agent","resume",worker,"--fix","--prompt","CORRECT",session=first)["id"]
     observed=wait(first,fixed)
     assert observed["Round"]==1 and observed["Resume"]==observed["Result"]["Thread"]
+    def recorded_prompt(run):
+        return json.loads((sessions/first/"runs"/run/"run.json").read_text())["Prompt"]
+    resume_prompt=recorded_prompt(fixed)
+    assert "INCORRECT" not in resume_prompt and "Defect repair round: 1" in resume_prompt
+    assert "Original task record:" in resume_prompt and "CORRECT" in resume_prompt
+    assert "Current worktree HEAD: "+wait(first,worker)["Result"]["Head"] in resume_prompt
     assert "CORRECTED_WORKER_RUN" in invoke("agent","resume",bad,"--head","HEAD","--prompt","ambiguous",session=first,ok=False)
     challenged=cli("agent","resume",bad,"--for",fixed,"--prompt","BROKEN_REPORT",session=first)["id"]
     invalid=wait(first,challenged)
     assert not invalid["Result"]["Review"] and "unavailable" in invalid["Result"]["Issue"]
+    assert "INCORRECT" in recorded_prompt(bad) and "INCORRECT" not in recorded_prompt(challenged)
+    assert "git diff "+wait(first,bad)["Head"]+" "+invalid["Head"] in recorded_prompt(challenged)
     good=cli("agent","resume",challenged,"--for",fixed,"--prompt","verify correct",session=first)["id"]
     observed_review=wait(first,good)
     assert observed_review["Result"]["Review"]["Verdict"]=="PASS"

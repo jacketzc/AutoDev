@@ -21,6 +21,8 @@ const usage = `AutoDev v` + version + `
   autodev resume --recover [id]   open a replacement thread using retained context
   autodev relocate ID PATH        reconnect a moved Git repository
   autodev status [id]             list local sessions or inspect one
+  autodev usage [SESSION_ID] [--json]
+                                   report observed native token usage offline
   autodev stop [--cancel | --abandon] [id]
                                    pause, cancel or abandon a session and preserve results
   autodev clean [--apply] [id]    inspect or remove safely integrated worktrees
@@ -53,8 +55,11 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   desktop run -- COMMAND ARGS...   runs one authorized automation; releases on finish
   desktop revoke
 Use --file FILE instead of --prompt to read an ordinary task file.
-Omitted --model and --effort use Codex defaults on start and inherit the respective previous settings on resume.
-Use agent start worker with the same --task to start a new Codex thread on that task.
+On start, omitted --model uses the native Codex default or the AutoDev DSH profile default (` + dshProfileDefaultModel + `).
+Omitted --effort uses the backend default on start. Resume inherits omitted settings.
+Use wait or status first. Read the Worker message or detailed logs from the reported run directory as needed.
+Resume an inactive execution with its current request. Use --fix or --remedy only for actual code-defect repairs.
+Use agent start worker with the same --task and the necessary context when a new native thread is needed.
 For a review retry on the same target, omit --for. For standalone integration review use
   agent start reviewer --head COMMIT --base COMMIT --prompt TEXT [--model NAME] [--effort LEVEL]
 Use your native approval mechanism when an operation needs access outside the
@@ -150,6 +155,8 @@ func dispatch(args []string) error {
 			return err
 		}
 		return inspect(dir, s)
+	case "usage":
+		return usageCommand(args[1:])
 	case "stop":
 		intent, rest := "pause", args[1:]
 		if len(rest) > 0 {
@@ -316,13 +323,23 @@ func internalContext() (string, Session, error) {
 }
 
 func matching() ([]Session, error) {
+	return matchingWith(sessionID, func() ([]string, error) { return subdirs(storage()), nil })
+}
+
+type sessionLookup func(id string) (string, Session, error)
+
+func matchingWith(lookup sessionLookup, list func() ([]string, error)) ([]Session, error) {
 	project, err := projectAt(".")
 	if err != nil {
 		return nil, err
 	}
+	ids, err := list()
+	if err != nil {
+		return nil, err
+	}
 	var sessions []Session
-	for _, id := range subdirs(storage()) {
-		_, s, err := sessionID(id)
+	for _, id := range ids {
+		_, s, err := lookup(id)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		} else if s.Project.Common == project.Common {
@@ -345,16 +362,20 @@ func listSessions() error {
 }
 
 func chooseSession(args []string, interactive bool) (string, Session, error) {
+	return chooseSessionWith(args, interactive, sessionID, matching)
+}
+
+func chooseSessionWith(args []string, interactive bool, lookup sessionLookup, find func() ([]Session, error)) (string, Session, error) {
 	if len(args) > 1 {
 		return "", Session{}, errors.New("specify one session ID")
 	}
 	if len(args) == 1 {
-		return sessionID(args[0])
+		return lookup(args[0])
 	}
 	if id := os.Getenv("AUTODEV_SESSION"); id != "" {
-		return sessionID(id)
+		return lookup(id)
 	}
-	sessions, err := matching()
+	sessions, err := find()
 	if err != nil {
 		return "", Session{}, err
 	}
@@ -362,7 +383,7 @@ func chooseSession(args []string, interactive bool) (string, Session, error) {
 		return "", Session{}, errors.New("no AutoDev session for this project")
 	}
 	if len(sessions) == 1 {
-		return sessionID(sessions[0].ID)
+		return lookup(sessions[0].ID)
 	}
 	if interactive {
 		for i, s := range sessions {
@@ -372,7 +393,7 @@ func chooseSession(args []string, interactive bool) (string, Session, error) {
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		i, _ := strconv.Atoi(strings.TrimSpace(line))
 		if i >= 1 && i <= len(sessions) {
-			return sessionID(sessions[i-1].ID)
+			return lookup(sessions[i-1].ID)
 		}
 	}
 	return "", Session{}, errors.New("multiple sessions; use autodev status and specify an ID")

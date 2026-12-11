@@ -57,6 +57,59 @@ func TestDSHExecution(t *testing.T) {
 	}
 }
 
+func TestInterruptedDSHAgentStatus(t *testing.T) {
+	dir := t.TempDir()
+	r := Run{ID: "run", Role: "reviewer", Task: "task", Tree: t.TempDir(), Resume: dshTestID}
+	logs := runDir(dir, r.ID)
+	if err := os.MkdirAll(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dshTestWrite(t, filepath.Join(logs, "runner.json"), "{}")
+	stream := fmt.Sprintf("{\"type\":\"session\",\"cwd\":%q,\"sessionId\":%q}\n", r.Tree, dshTestID)
+	stream += "{\"type\":\"tool_call\"}\n{\"type\":\"final\""
+	dshTestWrite(t, filepath.Join(logs, "stdout"), stream)
+	state, err := agentStatus(dir, dshAgent, r)
+	if err != nil || state.Status != "interrupted" || state.Result != nil || state.Recovery == nil {
+		t.Fatalf("state=%+v err=%v", state, err)
+	}
+	if got := *state.Recovery; got != (nativeRecovery{Backend: dshAgent, NativeID: dshTestID, LastEvent: "tool_call", Logs: logs}) {
+		t.Fatalf("recovery=%+v", got)
+	}
+	lease, err := lock(filepath.Join(logs, "lease"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	state, err = agentStatus(dir, dshAgent, r)
+	if err != nil || state.Status != "ownership_unknown" || !active(state) || state.Recovery != nil {
+		t.Fatalf("leased state=%+v err=%v", state, err)
+	}
+}
+
+func TestDSHWorkerHandoffKeepsNativeFinal(t *testing.T) {
+	dir := t.TempDir()
+	r := Run{ID: "run", Role: "worker", Task: "task", Tree: t.TempDir()}
+	logs := runDir(dir, r.ID)
+	if err := os.MkdirAll(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	stdout := filepath.Join(logs, "stdout")
+	final := "Unstructured worker handoff."
+	stream := fmt.Sprintf("{\"type\":\"session\",\"cwd\":%q,\"sessionId\":%q}\n", r.Tree, dshTestID)
+	stream += fmt.Sprintf("{\"type\":\"final\",\"text\":%q,\"sessionId\":%q,\"reason\":{\"kind\":\"completed\"}}\n", final, dshTestID)
+	dshTestWrite(t, stdout, stream)
+	var result Result
+	readDSHResult(dir, Session{}, r, process{}, nil, nil, nil, &result)
+	message, err := os.ReadFile(filepath.Join(logs, "message"))
+	if err != nil || string(message) != final || !successfulTurn(result) || result.FormatRepairExit != nil {
+		t.Fatalf("message=%q result=%+v err=%v", message, result, err)
+	}
+	raw, err := os.ReadFile(stdout)
+	if err != nil || string(raw) != stream {
+		t.Fatalf("native stream changed: %v", err)
+	}
+}
+
 func TestDSHReview(t *testing.T) {
 	good := `{"verdict":"PASS","findings":[],"verification":"git diff inspected"}`
 	note := `{"severity":"minor","summary":"naming","evidence":"src/example:12"}`
@@ -169,6 +222,7 @@ func TestDSHHeadlessCommand(t *testing.T) {
 	}
 	profile, err := os.ReadFile(r.Args[3])
 	if err != nil || !strings.Contains(string(profile), dshYAMLString(credentials)) ||
+		!strings.Contains(string(profile), `model: "deepseek-v4-pro"`) ||
 		!strings.Contains(string(profile), `reasoningEffort: "low"`) ||
 		strings.Contains(string(profile), "SYNTHETIC-STORE-CANARY") {
 		t.Fatalf("invalid private account profile: %v", err)
@@ -192,6 +246,7 @@ func TestDSHHeadlessCommand(t *testing.T) {
 	}
 	reviewer := r
 	reviewer.ID, reviewer.Role, reviewer.Base, reviewer.Head = "r3", "reviewer", "base-synthetic", "head-synthetic"
+	reviewer.Model, reviewer.Effort = "", ""
 	reviewerHome, _, _ := dshHeadlessPaths(dir, reviewer)
 	if reviewerHome == workerHome {
 		t.Fatal("Reviewer reused Worker home")
@@ -199,6 +254,11 @@ func TestDSHHeadlessCommand(t *testing.T) {
 	reviewer.Args, err = prepareDSHHeadless(dir, reviewer, executable, credentials)
 	if err != nil || slices.Contains(reviewer.Args, "--add-dir") || !slices.Contains(reviewer.Args, "read-only") {
 		t.Fatalf("invalid Reviewer permissions: %v", err)
+	}
+	profile, err = os.ReadFile(reviewer.Args[3])
+	if err != nil || !strings.Contains(string(profile), `model: "deepseek-v4-flash"`) ||
+		strings.Contains(string(profile), "\n    reasoningEffort:") {
+		t.Fatalf("expected the AutoDev DSH profile default model and native default effort: %v", err)
 	}
 	cmd, err = dshHeadlessCommand(dir, reviewer)
 	if err != nil {

@@ -261,7 +261,7 @@ func previews(dir string, s Session, args []string) error {
 	}
 	switch args[0] {
 	case "status":
-		return statuses(dir, args[1:], []string{"preview"}, false)
+		return statuses(dir, s.Agent, args[1:], []string{"preview"}, false)
 	case "stop":
 		return stopSelected(dir, args[1:], []string{"preview"})
 	case "start":

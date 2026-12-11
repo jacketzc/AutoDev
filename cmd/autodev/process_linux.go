@@ -215,10 +215,11 @@ func launch(dir string, r Run, env []string, guards ...*os.File) error {
 type RunStatus struct {
 	Run
 	Status   string
-	Identity *process `json:",omitempty"`
-	Result   *Result  `json:",omitempty"`
-	Captured string   `json:",omitempty"`
-	Issue    string   `json:",omitempty"`
+	Identity *process        `json:",omitempty"`
+	Result   *Result         `json:",omitempty"`
+	Captured string          `json:",omitempty"`
+	Issue    string          `json:",omitempty"`
+	Recovery *nativeRecovery `json:",omitempty"`
 }
 
 func runStatus(dir string, r Run) (RunStatus, error) {
@@ -255,7 +256,7 @@ func runStatus(dir string, r Run) (RunStatus, error) {
 	} else if _, err := os.Stat(filepath.Join(path, "runner.json")); errors.Is(err, os.ErrNotExist) {
 		status.Issue = "runner startup was not observed; inspect runner.stderr and native command approvals"
 	} else {
-		status.Issue = "runner ended without a recorded result; inspect Git and execution logs before retrying"
+		status.Issue = "runner ended without a recorded result; cause unknown; inspect Git and execution logs before retrying"
 	}
 	return status, nil
 }
@@ -389,7 +390,7 @@ func runProcess(dir, id string, nfiles int) error {
 	}
 	if r.Role == "worker" || r.Role == "reviewer" {
 		if s.Agent == codexAgent {
-			result.Thread, result.Turn = executionEvents(filepath.Join(path, "stdout"))
+			result.Thread, result.Turn, _ = executionEvents(filepath.Join(path, "stdout"), r.Resume)
 		}
 		result.Head, err = head(r.Tree)
 		if err != nil {

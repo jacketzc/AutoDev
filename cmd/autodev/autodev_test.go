@@ -71,9 +71,12 @@ func TestEventsAndReview(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	thread, turn := executionEvents(path)
-	if thread != id || turn != "turn.failed" {
-		t.Fatalf("parsed %q %q", thread, turn)
+	thread, turn, last := executionEvents(path, id)
+	if thread != id || turn != "turn.failed" || last != "turn.failed" {
+		t.Fatalf("parsed %q %q %q", thread, turn, last)
+	}
+	if thread, turn, _ := executionEvents(path, "01a2593e-1603-7db3-9429-2f8efa537021"); thread != "" || turn != "" {
+		t.Fatalf("accepted mismatched resumed thread %q %q", thread, turn)
 	}
 	for _, tc := range []struct {
 		raw   string
