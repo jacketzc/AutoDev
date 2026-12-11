@@ -59,7 +59,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-From the source directory, run `scripts/package-linux-amd64.sh vMAJOR.MINOR.PATCH` to build the Linux amd64 archive. Use the CLI version defined in the source. [Packaging script](scripts/package-linux-amd64.sh)
+From the source directory, run `scripts/package-linux-amd64.sh vMAJOR.MINOR.PATCH[.REVISION]` to build the Linux amd64 archive. Use the CLI version defined in the source. [Packaging script](scripts/package-linux-amd64.sh)
 
 ### Work in a project
 
@@ -78,15 +78,35 @@ AutoDev can also start in an ordinary non-Git directory. The Proxy can attach on
 
 The Proxy can attach another Git repository with `autodev repo add PATH` and list repository IDs and integration worktrees with `autodev repo list`. In a session with no initial repository or with multiple repositories, pass `--repo ID_OR_PATH` when creating a Worker, starting a standalone review or preview, or recording a commit whose repository cannot be inferred from a task or run. Use `--repo primary` for the initial repository. DSH uses the native `autodev_managed` tool for these operations.
 
+### First-run setup
+
+When you start a new session from a terminal with no user configuration, AutoDev asks for a default Agent (Codex), shared Worker and Reviewer limits (3 and 2), and optional advanced settings supported by the selected Agent. Those two limits apply across all AutoDev sessions for the current OS user. On confirmation, AutoDev saves to `~/.config/autodev/config.toml` or `$XDG_CONFIG_HOME/autodev/config.toml` when `XDG_CONFIG_HOME` is absolute, then starts the session.
+
+This works from Git repositories and ordinary directories. Existing configuration is loaded as usual, including reporting invalid TOML. Non-interactive launches, resume, and management commands skip setup. If an Agent dependency is unavailable, you can choose another Agent or save and exit without creating a session. Use `autodev config --edit` for later edits. `--agent` selects the backend for the new session only. Resume uses the recorded backend.
+
 ### DeepSeek Harness
 
+AutoDev needs both [official DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) and the separate [DeepSeek Harness TUI project](https://github.com/ccch1mneyyy/dsh-TUI). The DSH package alone supplies the Headless CLI. AutoDev also needs the TUI package for its interactive Proxy.
+
+The following installation was verified on Linux x86-64 with Node.js 24.11.1 and npm 11.6.2. Put Node.js 24 on `PATH` before running it.
+
 ```sh
-autodev --agent deepseek /path/to/project
+dsh_dir="$HOME/.local/share/autodev-dsh"
+npm install --prefix "$dsh_dir" --force --save-exact \
+  @deepseek-ai/dsh@0.2.2-rc.5 @deepseek-harness-tui/dsh-tui@0.20.2
+export PATH="$dsh_dir/node_modules/.bin:$PATH"
+node --version
+dsh --version
+npm ls --prefix "$dsh_dir" --depth=0
 ```
 
-Codex is the default. Select a backend for a new session with `--agent` or `default_agent`. Resume keeps that session’s recorded backend. DeepSeek support uses authenticated DSH `0.2.2-rc.5`, `@deepseek-harness-tui/dsh-tui@0.20.2`, and Node.js 24. The Linux x86-64 Headless roles also require Landlock, libseccomp, and `/usr/bin/python3`.
+Use this isolated prefix for the pinned combination. npm reports peer dependency conflicts for these versions with its default resolver. The verified install uses `--force` for this prefix and emits peer dependency warnings.
 
-The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use the official `dsh headless` interface. Set `executable`, `tui_modules`, and the native store path `credentials` in the trusted user configuration when needed. The defaults look for `node_modules` beside the launcher and `~/.dsh/.credentials.yaml`. The AutoDev binary, DSH launcher, TUI modules, and session state directory must be outside `/tmp`, the system temporary directory (which can be set by `TMPDIR`), and the integration worktree. Git metadata must also be outside `/tmp`. Automatic approval, visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
+If you need to sign in, open the native login UI with `dsh web` and complete sign-in there. AutoDev expects the native store at `~/.dsh/.credentials.yaml` unless you configure a different absolute path. Headless Worker and Reviewer roles require Linux x86-64, Landlock ABI 6 or later, `libseccomp.so.2`, and `/usr/bin/python3` with Python 3.11 or later.
+
+At first launch, choose DeepSeek Harness in the wizard and enter the absolute `$dsh_dir/node_modules` path when asked for the TUI modules. With an existing config, run `autodev config --edit` and set `tui_modules` to that absolute path under `[agents.deepseek]`. If the launcher is outside `PATH`, set `executable` to its absolute path. Then run `autodev --agent deepseek /path/to/project`.
+
+The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use official `dsh headless`. Keep the AutoDev binary, DSH launcher, TUI modules, and session state outside `/tmp`, the system temporary directory (which can be set by `TMPDIR`), and the integration worktree. Keep Git metadata outside `/tmp`. Automatic approval, visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
 
 ## Demo
 

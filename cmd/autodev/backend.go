@@ -44,6 +44,12 @@ func executableFor(agent string, c Config) (string, error) {
 	cmd := exec.CommandContext(ctx, path, "--version")
 	out, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if detail := strings.TrimSpace(string(exit.Stderr)); detail != "" {
+				return "", fmt.Errorf("cannot check DeepSeek Harness version: %w: %s", err, detail)
+			}
+		}
 		return "", fmt.Errorf("cannot check DeepSeek Harness version: %w", err)
 	}
 	if strings.TrimSpace(string(out)) != dshVersion {

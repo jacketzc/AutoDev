@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.2.1"
+const version = "0.2.1.1"
 
 const (
 	codexAgent = "codex"
@@ -136,10 +136,15 @@ func storage() string {
 	return path
 }
 
+func defaultConfig() Config {
+	c := Config{Workers: 3, Reviewers: 2, Retries: 2, Visual: true, Desktop: "temporary", DefaultAgent: codexAgent}
+	c.Agents.Codex.Executable = codexAgent
+	c.Agents.DeepSeek.Executable = "dsh"
+	return c
+}
+
 func loadConfig(project, explicit string) (Config, Config, error) {
-	effective := Config{Workers: 3, Reviewers: 2, Retries: 2, Visual: true, Desktop: "temporary", DefaultAgent: codexAgent}
-	effective.Agents.Codex.Executable = codexAgent
-	effective.Agents.DeepSeek.Executable = "dsh"
+	effective := defaultConfig()
 	paths := []string{configPath(), "", explicit}
 	if project != "" {
 		paths[1] = filepath.Join(project, ".autodev.toml")
@@ -180,6 +185,10 @@ func decodeConfig(path string, c *Config, trusted bool) error {
 			}
 		}
 	}
+	return validateConfig(*c)
+}
+
+func validateConfig(c Config) error {
 	if c.Workers < 0 || c.Reviewers < 0 || c.Subagents < 0 || c.Retries < 0 {
 		return errors.New("counts must be non-negative")
 	}
@@ -215,6 +224,10 @@ func readJSON(path string, into any) error {
 }
 
 func atomicFile(path string, data []byte) error {
+	return publishFile(path, data, os.Rename)
+}
+
+func publishFile(path string, data []byte, publish func(string, string) error) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".write-")
 	if err != nil {
@@ -231,7 +244,7 @@ func atomicFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := publish(f.Name(), path); err != nil {
 		return err
 	}
 	parent, err := os.Open(dir)

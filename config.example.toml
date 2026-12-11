@@ -1,5 +1,7 @@
-# AutoDev V0.2.0 — 已确认的默认配置
-# 无配置文件时，程序必须提供等效内置默认值。
+# AutoDev V0.2.1.1 默认配置
+# 首次交互式新建会话时，向导可保存到 ~/.config/autodev/config.toml。
+# 使用绝对 XDG_CONFIG_HOME 时，保存到 $XDG_CONFIG_HOME/autodev/config.toml。
+# 非交互调用无配置文件时，仍使用等效的内置默认值。
 # 以下两个并发上限是当前 OS 用户下所有 AutoDev 会话的总上限，
 # 项目或单次调用只能进一步收紧其使用范围。
 default_agent = "codex"

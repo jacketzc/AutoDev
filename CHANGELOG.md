@@ -1,5 +1,11 @@
 # Changelog / 更新记录
 
+## v0.2.1.1
+
+- 首次从终端新建会话时可配置默认 Agent、共享并发上限和受支持的高级选项。向导检查 Agent 依赖，并在用户确认后原子创建用户配置。
+- Added first-run terminal setup for the default agent, shared concurrency limits, and supported advanced options. The wizard checks agent dependencies and atomically creates the user configuration after confirmation.
+- Updated DeepSeek installation instructions and added support for four-component versions in local packaging.
+
 ## v0.2.1 Pre-release / 预发布
 
 - Start a Proxy in an ordinary directory and attach committed Git repositories as needed. Sessions started without a repository have no primary repository.

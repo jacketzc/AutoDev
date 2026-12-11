@@ -63,19 +63,8 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 			}
 		}
 	}
-	for _, pkg := range []struct{ name, version string }{
-		{"@deepseek-ai/dsh", "0.2.2-rc.5"},
-		{"@deepseek-ai/dsh-tools", "0.2.2-rc.5"},
-		{"@deepseek-ai/dsh-credentials-local", "0.2.2-rc.5"},
-		{"@deepseek-harness-tui/dsh-tui", "0.20.2"},
-	} {
-		var manifest struct{ Name, Version string }
-		if err := readJSON(filepath.Join(modules, pkg.name, "package.json"), &manifest); err != nil {
-			return nil, fmt.Errorf("DSH Proxy requires %s@%s: %w", pkg.name, pkg.version, err)
-		}
-		if manifest.Name != pkg.name || manifest.Version != pkg.version {
-			return nil, fmt.Errorf("DSH Proxy requires %s@%s, found %s@%s", pkg.name, pkg.version, manifest.Name, manifest.Version)
-		}
+	if err := checkDSHProxyModules(modules); err != nil {
+		return nil, err
 	}
 	if credentials != "" {
 		if !filepath.IsAbs(credentials) {
@@ -183,6 +172,24 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 	cmd := exec.Command(executable, "--profile", "dsh-tui", "--patch", patchPath)
 	cmd.Dir, cmd.Env = tree, dshProxyEnvList(launchEnv)
 	return cmd, nil
+}
+
+func checkDSHProxyModules(modules string) error {
+	for _, pkg := range []struct{ name, version string }{
+		{"@deepseek-ai/dsh", dshVersion},
+		{"@deepseek-ai/dsh-tools", dshVersion},
+		{"@deepseek-ai/dsh-credentials-local", dshVersion},
+		{"@deepseek-harness-tui/dsh-tui", dshTUIVersion},
+	} {
+		var manifest struct{ Name, Version string }
+		if err := readJSON(filepath.Join(modules, pkg.name, "package.json"), &manifest); err != nil {
+			return fmt.Errorf("DSH Proxy requires %s@%s: %w", pkg.name, pkg.version, err)
+		}
+		if manifest.Name != pkg.name || manifest.Version != pkg.version {
+			return fmt.Errorf("DSH Proxy requires %s@%s, found %s@%s", pkg.name, pkg.version, manifest.Name, manifest.Version)
+		}
+	}
+	return nil
 }
 
 func dshProxyContains(root, path string) bool {

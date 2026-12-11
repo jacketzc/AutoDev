@@ -3,8 +3,8 @@ set -euo pipefail
 
 version=${1:-}
 number='(0|[1-9][0-9]*)'
-if [[ $# -ne 1 || ! "$version" =~ ^v$number\.$number\.$number$ ]]; then
-  echo "Usage: $0 vMAJOR.MINOR.PATCH" >&2
+if [[ $# -ne 1 || ! "$version" =~ ^v$number\.$number\.$number(\.$number)?$ ]]; then
+  echo "Usage: $0 vMAJOR.MINOR.PATCH[.REVISION]" >&2
   exit 2
 fi
 

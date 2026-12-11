@@ -109,6 +109,10 @@ def restrict_syscalls():
 
 
 def main():
+    if sys.argv[1:] == ["--check-host"]:
+        restrict_syscalls()
+        restrict_files({"ReadOnly": [], "ReadWrite": [], "Scratch": os.getcwd()}, None)
+        return
     session, policy_path, *argv = sys.argv[1:]
     with open(policy_path, encoding="utf-8") as stream:
         policy = json.load(stream)

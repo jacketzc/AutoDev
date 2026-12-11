@@ -59,7 +59,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-在源码目录运行 `scripts/package-linux-amd64.sh vMAJOR.MINOR.PATCH` 可构建 Linux amd64 归档。将版本参数替换为当前源码的 CLI 版本。 [打包脚本](scripts/package-linux-amd64.sh)
+在源码目录运行 `scripts/package-linux-amd64.sh vMAJOR.MINOR.PATCH[.REVISION]` 可构建 Linux amd64 归档。将版本参数替换为当前源码的 CLI 版本。 [打包脚本](scripts/package-linux-amd64.sh)
 
 ### 在目标项目中使用
 
@@ -78,15 +78,35 @@ autodev
 
 同一会话可由 Proxy 用 `autodev repo add PATH` 关联其他 Git 仓库，用 `autodev repo list` 查看仓库 ID 和各自的集成工作树。无初始仓库或有关联仓库时，如果任务或运行记录无法确定仓库，请在新建 Worker、独立审查、启动候选或记录提交时指定 `--repo ID_OR_PATH`。初始仓库用 `--repo primary`。DSH 通过原生 `autodev_managed` 工具使用这些操作。
 
+### 首次启动配置
+
+首次从终端新建会话且用户配置不存在时，AutoDev 会询问默认 Agent（Codex）、Worker 和 Reviewer 并发上限（3 和 2），以及是否配置所选 Agent 支持的高级选项。两个并发上限由当前操作系统用户下的所有 AutoDev 会话共享。确认后，向导将配置保存到 `~/.config/autodev/config.toml`。如果 `XDG_CONFIG_HOME` 是绝对路径，则保存到 `$XDG_CONFIG_HOME/autodev/config.toml`，然后启动会话。
+
+Git 仓库和普通目录均支持此向导。已有配置按正常流程加载，格式错误会报错。非交互式调用、恢复会话和管理命令均跳过向导。依赖缺失时，可改选 Agent，或保存配置后退出且不创建会话。之后可用 `autodev config --edit` 修改配置。`--agent` 只选择当前新建会话的后端，恢复时沿用会话绑定的后端。
+
 ### DeepSeek Harness
 
+AutoDev 需要同时安装 [DeepSeek 官方 Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 和独立的 [DeepSeek Harness TUI](https://github.com/ccch1mneyyy/dsh-TUI)。官方 DSH 提供 Headless CLI，交互式 Proxy 还需要 TUI 包。
+
+以下安装命令已在 Linux x86-64、Node.js 24.11.1 和 npm 11.6.2 上验证。执行前将 Node.js 24 加入 `PATH`。
+
 ```sh
-autodev --agent deepseek /path/to/project
+dsh_dir="$HOME/.local/share/autodev-dsh"
+npm install --prefix "$dsh_dir" --force --save-exact \
+  @deepseek-ai/dsh@0.2.2-rc.5 @deepseek-harness-tui/dsh-tui@0.20.2
+export PATH="$dsh_dir/node_modules/.bin:$PATH"
+node --version
+dsh --version
+npm ls --prefix "$dsh_dir" --depth=0
 ```
 
-使用已登录的 DSH `0.2.2-rc.5`、`@deepseek-harness-tui/dsh-tui@0.20.2` 及 Node.js 24。Linux x86-64 上的 Headless 角色还需要 Landlock、libseccomp 和 `/usr/bin/python3`。Agent 由新会话的 `--agent` 或 `default_agent` 确定；恢复时沿用已记录的后端。
+请为这组固定版本使用独立的安装目录。npm 默认解析会报告 peer dependency 冲突。已验证的命令仅在此目录使用 `--force`，安装时仍会输出 peer dependency 警告。
 
-DSH TUI 使用 `autodev_managed` 和原生审批，Worker 与 Reviewer 使用官方 `dsh headless`。可信用户配置可通过 `[agents.deepseek]` 设置 `executable`、`tui_modules` 和原生登录库的 `credentials` 路径。默认查找启动器旁的 `node_modules` 和 `~/.dsh/.credentials.yaml`。AutoDev 二进制、DSH 启动器、TUI 模块及会话状态目录必须位于 `/tmp`、系统临时目录（可由 `TMPDIR` 指定）和集成工作树之外。Git 元数据也必须位于 `/tmp` 之外。DSH 的自动审批、视觉审查、桌面自动化、MCP 和子 Agent 尚未启用。 [配置示例](config.example.toml) · [使用与实现](docs/BEHAVIOR.md)
+如需登录，运行 `dsh web`，在原生界面中完成登录。AutoDev 默认读取 `~/.dsh/.credentials.yaml`，也可通过配置指定原生凭据文件的绝对路径。Headless Worker 和 Reviewer 需要 Linux x86-64、Landlock ABI 6 或更高版本、`libseccomp.so.2`，以及 Python 3.11 或更高版本的 `/usr/bin/python3`。
+
+首次启动时，在向导里选择 DeepSeek Harness，并按提示输入 `$dsh_dir/node_modules` 对应的绝对路径。已有配置时，运行 `autodev config --edit`，将该路径写入 `[agents.deepseek]` 下的 `tui_modules`。若启动器不在 `PATH` 中，可通过 `executable` 指定其绝对路径。然后运行 `autodev --agent deepseek /path/to/project`。
+
+DSH Proxy 通过 `autodev_managed` 和原生审批协调开发。Worker 和 Reviewer 使用官方 `dsh headless`。AutoDev 二进制、DSH 启动器、TUI 模块和会话状态目录须位于 `/tmp`、系统临时目录（可由 `TMPDIR` 指定）及集成工作树之外，Git 元数据也须位于 `/tmp` 之外。该后端不支持自动审批、视觉审查、桌面自动化、MCP 或子 Agent。 [示例配置](config.example.toml)
 
 ## 演示
 
