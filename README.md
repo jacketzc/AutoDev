@@ -82,7 +82,7 @@ autodev
 
 首次从终端新建会话且用户配置不存在时，AutoDev 会询问默认 Agent（Codex）、Worker 和 Reviewer 并发上限（3 和 2），以及是否配置所选 Agent 支持的高级选项。两个并发上限由当前操作系统用户下的所有 AutoDev 会话共享。确认后，向导将配置保存到 `~/.config/autodev/config.toml`。如果 `XDG_CONFIG_HOME` 是绝对路径，则保存到 `$XDG_CONFIG_HOME/autodev/config.toml`，然后启动会话。
 
-Git 仓库和普通目录均支持此向导。已有配置按正常流程加载，格式错误会报错。非交互式调用、恢复会话和管理命令均跳过向导。依赖缺失时，可改选 Agent，或保存配置后退出且不创建会话。之后可用 `autodev config --edit` 修改配置。`--agent` 只选择当前新建会话的后端，恢复时沿用会话绑定的后端。
+Git 仓库和普通目录均支持此向导。已有配置按正常流程加载，格式错误会报错。非交互式调用、恢复会话和管理命令均跳过向导。依赖缺失时，可改选 Agent，或保存配置后退出且不创建会话。如果本次会话使用的 Agent 已就绪，也可以保留所选默认值并启动本次会话。之后可用 `autodev config --edit` 修改配置。`--agent` 只选择当前新建会话的后端，恢复时沿用会话绑定的后端。
 
 ### DeepSeek Harness
 

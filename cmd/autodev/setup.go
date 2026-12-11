@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func firstRunConfig() (bool, error) {
+func firstRunConfig(project, explicit, selected string) (bool, error) {
 	for _, stream := range []*os.File{os.Stdin, os.Stderr} {
 		if _, err := unix.IoctlGetTermios(int(stream.Fd()), unix.TCGETS); err != nil {
 			return true, nil
@@ -31,7 +31,7 @@ func firstRunConfig() (bool, error) {
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return true, nil // Existing or inaccessible configuration follows normal loading.
 	}
-	return runSetup(path, os.Stdin, os.Stderr)
+	return runSetup(path, os.Stdin, os.Stderr, project, explicit, selected)
 }
 
 var errSetupCancelled = errors.New("setup cancelled")
@@ -89,10 +89,13 @@ func (p setupPrompt) count(label string, target *int) error {
 	return err
 }
 
-func runSetup(path string, input io.Reader, output io.Writer) (bool, error) {
+func runSetup(path string, input io.Reader, output io.Writer, project, explicit, selected string) (bool, error) {
+	if _, err := applyConfigOverrides(defaultConfig(), project, explicit); err != nil {
+		return false, err
+	}
 	p := setupPrompt{bufio.NewReader(input), output}
 	fmt.Fprintln(output, "AutoDev first-run setup. Press Enter for the displayed default or Ctrl+C to cancel.")
-	c, start, err := p.configure()
+	c, start, err := p.configure(project, explicit, selected)
 	if errors.Is(err, errSetupCancelled) {
 		fmt.Fprintln(output, "\nSetup cancelled.")
 		return false, nil
@@ -117,21 +120,9 @@ func runSetup(path string, input io.Reader, output io.Writer) (bool, error) {
 		return false, err
 	}
 
-	// Keep SIGINT at its default during prompts. While writing, handle it so
-	// the temporary file is removed if publication is cancelled.
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return false, err
-	}
-	err = publishFile(path, data.Bytes(), func(temp, destination string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return unix.Renameat2(unix.AT_FDCWD, temp, unix.AT_FDCWD, destination, unix.RENAME_NOREPLACE)
-	})
+	err = saveSetupConfig(path, data.Bytes(), renameNewConfig)
 	switch {
-	case errors.Is(err, context.Canceled):
+	case errors.Is(err, errSetupCancelled):
 		fmt.Fprintln(output, "\nSetup cancelled.")
 		return false, nil
 	case errors.Is(err, os.ErrExist):
@@ -144,7 +135,40 @@ func runSetup(path string, input io.Reader, output io.Writer) (bool, error) {
 	return start, nil
 }
 
-func (p setupPrompt) configure() (Config, bool, error) {
+func renameNewConfig(temp, path string) error {
+	return unix.Renameat2(unix.AT_FDCWD, temp, unix.AT_FDCWD, path, unix.RENAME_NOREPLACE)
+}
+
+func saveSetupConfig(path string, data []byte, rename func(string, string) error) error {
+	// Keep SIGINT at its default during prompts. During publication, allow
+	// the writer to remove the temporary file and stop before launching.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	defer signal.Stop(interrupt)
+
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	err := publishFile(path, data, func(temp, destination string) error {
+		select {
+		case <-interrupt:
+			return errSetupCancelled
+		default:
+			return rename(temp, destination)
+		}
+	})
+	// Stop synchronizes with signal delivery. An interrupt after rename
+	// leaves the complete config in place and still cancels this launch.
+	signal.Stop(interrupt)
+	select {
+	case <-interrupt:
+		return errSetupCancelled
+	default:
+		return err
+	}
+}
+
+func (p setupPrompt) configure(project, explicit, selected string) (Config, bool, error) {
 	c := defaultConfig()
 	start := true
 	agents := []string{codexAgent, dshAgent}
@@ -154,24 +178,39 @@ func (p setupPrompt) configure() (Config, bool, error) {
 			return c, false, err
 		}
 		c.DefaultAgent = agents[agent-1]
-		if c.DefaultAgent == dshAgent {
-			fmt.Fprintln(p.output, "DeepSeek requires both official DeepSeek Harness (DSH) and the separate DeepSeek Harness TUI project.")
-			fmt.Fprintf(p.output, "Install DSH %s and TUI %s, use Node.js 24+ on PATH, and sign in through DSH. Headless roles require Linux x86-64, Landlock ABI 6+, libseccomp and /usr/bin/python3. See the AutoDev README for setup.\n", dshVersion, dshTUIVersion)
-		}
-		dependency, err := p.agentDependencies(&c)
+		effective, err := applyConfigOverrides(c, project, explicit)
 		if err != nil {
 			return c, false, err
 		}
-		if dependency == nil {
+		launchAgent := effective.DefaultAgent
+		if selected != "" {
+			launchAgent = selected
+		}
+		defaultDependency, err := p.agentDependencies(&c, c.DefaultAgent)
+		if err != nil {
+			return c, false, err
+		}
+		launchDependency := defaultDependency
+		if launchAgent != c.DefaultAgent {
+			fmt.Fprintf(p.output, "This session uses %s. The saved default is %s.\n", launchAgent, c.DefaultAgent)
+			launchDependency, err = p.agentDependencies(&c, launchAgent)
+			if err != nil {
+				return c, false, err
+			}
+		}
+		if defaultDependency == nil && launchDependency == nil {
 			break
 		}
-		fmt.Fprintln(p.output, "Missing or incompatible dependency:", dependency)
-		action, err := p.choose("Continue setup", 1, "Choose another Agent", "Configure, save and exit")
+		options := []string{"Choose another default Agent", "Configure, save and exit"}
+		if launchDependency == nil {
+			options = append(options, "Configure and start this session anyway")
+		}
+		action, err := p.choose("Continue setup", 1, options...)
 		if err != nil {
 			return c, false, err
 		}
-		if action == 2 {
-			start = false
+		if action != 1 {
+			start = action == 3
 			break
 		}
 		c = defaultConfig()
@@ -227,25 +266,40 @@ func (p setupPrompt) offerPath(label string, target *string) (bool, error) {
 	return true, nil
 }
 
-func (p setupPrompt) agentDependencies(c *Config) (dependency, promptErr error) {
+func (p setupPrompt) agentDependencies(c *Config, agent string) (dependency, promptErr error) {
 	program := &c.Agents.Codex.Executable
-	if c.DefaultAgent == dshAgent {
+	if agent == dshAgent {
+		fmt.Fprintln(p.output, "DeepSeek requires both official DeepSeek Harness (DSH) and the separate DeepSeek Harness TUI project.")
+		fmt.Fprintf(p.output, "Install DSH %s and TUI %s, use Node.js 24+ on PATH, and sign in through DSH. Headless roles require Linux x86-64, Landlock ABI 6+, libseccomp and /usr/bin/python3. See the AutoDev README for setup.\n", dshVersion, dshTUIVersion)
 		program = &c.Agents.DeepSeek.Executable
 	}
-	executable, err := executableFor(c.DefaultAgent, *c)
-	for err != nil {
+	var executable string
+	for {
+		var err error
+		executable, err = executableFor(agent, *c)
+		if err == nil && agent == dshAgent {
+			executable, err = canonical(executable)
+			if err == nil {
+				err = checkDSHProxyPaths("", executable)
+			}
+		}
+		if err == nil {
+			break
+		}
 		fmt.Fprintln(p.output, err)
 		retry, promptErr := p.offerPath("Agent executable", program)
 		if promptErr != nil || !retry {
 			return err, promptErr
 		}
-		executable, err = executableFor(c.DefaultAgent, *c)
 	}
-	if c.DefaultAgent != dshAgent {
+	if agent != dshAgent {
 		return nil, nil
 	}
 	for {
 		modules, err := nativeDSHModules(executable, *c)
+		if err == nil {
+			err = checkDSHProxyPaths("", modules)
+		}
 		if err == nil {
 			err = checkDSHProxyModules(modules)
 		}
@@ -269,7 +323,11 @@ func (p setupPrompt) agentDependencies(c *Config) (dependency, promptErr error) 
 			break
 		}
 	}
-	return checkDSHHeadlessHost(executable), nil
+	if err := checkDSHHeadlessHost(executable); err != nil {
+		fmt.Fprintln(p.output, err)
+		return err, nil
+	}
+	return nil, nil
 }
 
 func checkDSHHeadlessHost(executable string) error {

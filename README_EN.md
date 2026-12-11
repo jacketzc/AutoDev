@@ -82,7 +82,7 @@ The Proxy can attach another Git repository with `autodev repo add PATH` and lis
 
 When you start a new session from a terminal with no user configuration, AutoDev asks for a default Agent (Codex), shared Worker and Reviewer limits (3 and 2), and optional advanced settings supported by the selected Agent. Those two limits apply across all AutoDev sessions for the current OS user. On confirmation, AutoDev saves to `~/.config/autodev/config.toml` or `$XDG_CONFIG_HOME/autodev/config.toml` when `XDG_CONFIG_HOME` is absolute, then starts the session.
 
-This works from Git repositories and ordinary directories. Existing configuration is loaded as usual, including reporting invalid TOML. Non-interactive launches, resume, and management commands skip setup. If an Agent dependency is unavailable, you can choose another Agent or save and exit without creating a session. Use `autodev config --edit` for later edits. `--agent` selects the backend for the new session only. Resume uses the recorded backend.
+This works from Git repositories and ordinary directories. Existing configuration is loaded as usual, including reporting invalid TOML. Non-interactive launches, resume, and management commands skip setup. If an Agent dependency is unavailable, you can choose another Agent or save and exit without creating a session. If the backend for this launch is ready, you can also keep the selected default and start this session. Use `autodev config --edit` for later edits. `--agent` selects the backend for the new session only. Resume uses the recorded backend.
 
 ### DeepSeek Harness
 

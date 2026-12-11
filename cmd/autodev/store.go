@@ -144,30 +144,33 @@ func defaultConfig() Config {
 }
 
 func loadConfig(project, explicit string) (Config, Config, error) {
-	effective := defaultConfig()
-	paths := []string{configPath(), "", explicit}
-	if project != "" {
-		paths[1] = filepath.Join(project, ".autodev.toml")
+	global := defaultConfig()
+	path := configPath()
+	if err := decodeConfig(path, &global, true); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Config{}, Config{}, fmt.Errorf("%s: %w", path, err)
 	}
-	global := effective
-	for i, path := range paths {
-		if path == "" {
-			continue
-		}
-		err := decodeConfig(path, &effective, i == 0)
-		if errors.Is(err, os.ErrNotExist) && i != 2 {
-			continue
-		}
-		if err != nil {
-			return Config{}, Config{}, fmt.Errorf("%s: %w", path, err)
-		}
-		if i == 0 {
-			global = effective
-		}
+	effective, err := applyConfigOverrides(global, project, explicit)
+	if err != nil {
+		return Config{}, Config{}, err
 	}
 	effective.Workers = min(effective.Workers, global.Workers)
 	effective.Reviewers = min(effective.Reviewers, global.Reviewers)
 	return effective, global, nil
+}
+
+func applyConfigOverrides(c Config, project, explicit string) (Config, error) {
+	if project != "" {
+		path := filepath.Join(project, ".autodev.toml")
+		if err := decodeConfig(path, &c, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Config{}, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if explicit != "" {
+		if err := decodeConfig(explicit, &c, false); err != nil {
+			return Config{}, fmt.Errorf("%s: %w", explicit, err)
+		}
+	}
+	return c, nil
 }
 
 func decodeConfig(path string, c *Config, trusted bool) error {

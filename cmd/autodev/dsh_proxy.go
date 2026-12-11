@@ -53,15 +53,8 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 	if err != nil {
 		return nil, fmt.Errorf("DSH TUI installation: %w", err)
 	}
-	// The native Linux workspace-write sandbox can grant /tmp to Bash and
-	// filesystem tools. Neither control files nor trusted executables may be
-	// supplied from any of the native sandbox's ordinary writable roots.
-	for _, path := range []string{dir, bin, executable, modules} {
-		for _, writable := range []string{tree, "/tmp", os.TempDir()} {
-			if root, err := canonical(writable); err == nil && dshProxyContains(root, path) {
-				return nil, fmt.Errorf("trusted DSH Proxy path %s is inside native sandbox writable root %s", path, root)
-			}
-		}
+	if err := checkDSHProxyPaths(tree, dir, bin, executable, modules); err != nil {
+		return nil, err
 	}
 	if err := checkDSHProxyModules(modules); err != nil {
 		return nil, err
@@ -172,6 +165,24 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 	cmd := exec.Command(executable, "--profile", "dsh-tui", "--patch", patchPath)
 	cmd.Dir, cmd.Env = tree, dshProxyEnvList(launchEnv)
 	return cmd, nil
+}
+
+func checkDSHProxyPaths(tree string, paths ...string) error {
+	// The native Linux workspace-write sandbox can grant /tmp to Bash and
+	// filesystem tools. Neither control files nor trusted executables may be
+	// supplied from any of the native sandbox's ordinary writable roots.
+	roots := []string{"/tmp", os.TempDir()}
+	if tree != "" {
+		roots = append([]string{tree}, roots...)
+	}
+	for _, path := range paths {
+		for _, writable := range roots {
+			if root, err := canonical(writable); err == nil && dshProxyContains(root, path) {
+				return fmt.Errorf("trusted DSH Proxy path %s is inside native sandbox writable root %s", path, root)
+			}
+		}
+	}
+	return nil
 }
 
 func checkDSHProxyModules(modules string) error {

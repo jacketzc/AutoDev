@@ -279,10 +279,11 @@ func startSession(path, selected string) error {
 	if err != nil {
 		return err
 	}
-	if proceed, err := firstRunConfig(); err != nil || !proceed {
+	explicit := os.Getenv("AUTODEV_CONFIG_FILE")
+	if proceed, err := firstRunConfig(project.Path, explicit, selected); err != nil || !proceed {
 		return err
 	}
-	c, _, err := loadConfig(project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+	c, _, err := loadConfig(project.Path, explicit)
 	if err != nil {
 		return err
 	}
