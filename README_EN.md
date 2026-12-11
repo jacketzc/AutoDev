@@ -17,11 +17,9 @@ Download **v0.2.0 Pre-release** and read the release notes on GitHub. [GitHub Re
 
 ## Core goals
 
+- **Tackle multiple tasks in one session.** Submit requests across different features together. The Proxy coordinates the work so each agent can focus on its own task.
 - **Deliver working software sooner.** Shorten the time it takes to ship correct, usable software.
 - **Reduce manual intervention.** Develop, review, revise, and verify changes autonomously wherever possible.
-- **Protect software quality.** Keep the review and verification needed to prevent defects as delivery speeds up.
-- **Use fewer resources.** Reduce unnecessary token usage, computation, and waiting.
-- **Provide useful observability.** Keep the state, logs, and verification evidence needed to diagnose problems. Collect metrics only when they serve a clear purpose.
 
 ## Core features
 
