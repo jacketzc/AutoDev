@@ -707,7 +707,9 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     empty.mkdir()
     empty_id = new(empty)
     assert cli("repo", "list", cwd=empty) == []
+    env["AUTODEV_TEST_START_DIR"] = str(empty)
     invoke("resume", cwd=empty)
+    env.pop("AUTODEV_TEST_START_DIR")
     invoke("resume", empty_id, cwd=root)
     (parent/"user-file").write_text("keep me")
     for name in ("alpha", "beta"):
@@ -761,6 +763,9 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             assert "permission denied" in invoke(str(unreadable), cwd=parent, ok=False).lower()
     finally:
         unreadable.chmod(0o700)
+    git("init", "-b", "main", cwd=empty)
+    git("commit", "--allow-empty", "-m", "reuse launch directory", cwd=empty)
+    assert empty_id not in invoke("status", cwd=empty)
     invoke(str(parent/"absent"), cwd=parent, ok=False)
     invoke(str(parent/"user-file"), cwd=parent, ok=False)
     no_git = subprocess.run([str(binary), str(empty)], cwd=parent, env=dict(env, PATH=str(bin_dir)),
@@ -783,6 +788,12 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     repo.rename(moved)
     invoke("relocate",first,str(moved),cwd=moved)
     assert cli("status",first,cwd=moved)["session"]["Project"]["Path"]==str(moved)
+    assert first in invoke("status", cwd=moved)
+    (repo/"nested").mkdir(parents=True)
+    assert first not in invoke("status", cwd=repo/"nested")
+    env["AUTODEV_TEST_START_DIR"] = "absent"
+    invoke("resume", first, cwd=moved)
+    env.pop("AUTODEV_TEST_START_DIR")
     assert git("rev-parse","--show-toplevel",cwd=tree)==str(tree)
     assert any(entry["ID"] == repo_id and entry["Head"] == combined
                for entry in cli("repo", "list", cwd=moved, session=first))

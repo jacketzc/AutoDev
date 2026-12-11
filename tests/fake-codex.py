@@ -24,6 +24,14 @@ if args[0] == "app-server":
             out = {"thread": {"id": str(uuid.uuid4()), "cwd": request["params"]["cwd"]}}
         emit({"id": request["id"], "result": out})
 elif args[0] == "resume":
+    if expected := os.getenv("AUTODEV_TEST_START_DIR"):
+        instructions = next(arg.split("=", 1)[1] for arg in args if arg.startswith("developer_instructions="))
+        actual = json.loads(instructions)
+        prefix = "The user started AutoDev in "
+        if expected == "absent":
+            assert prefix not in actual
+        else:
+            assert prefix + json.dumps(expected) in actual
     Path(os.environ["AUTODEV_TEST_TRACE"]).open("a").write(args[-1] + "\n")
     if sentinel := os.getenv("AUTODEV_TEST_PROXY_EXIT"):
         while not Path(sentinel).exists():

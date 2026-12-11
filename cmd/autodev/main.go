@@ -376,7 +376,8 @@ func matchingWith(lookup sessionLookup, list func() ([]string, error)) ([]Sessio
 			fmt.Fprintln(os.Stderr, err)
 			continue
 		}
-		if _, ok := s.repoID(project.Common); ok || cwd == s.StartDir {
+		_, associated := s.repoID(project.Common)
+		if associated || (project.Common == "" && s.Project.Common == "" && cwd == s.StartDir) {
 			sessions = append(sessions, s)
 		}
 	}
@@ -501,10 +502,8 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	}
 	defer revokeDesktop(dir, control.Token)
 	instructions := proxyInstructions(s.Agent)
-	if s.StartDir != "" {
-		instructions += fmt.Sprintf("\nThe user started AutoDev in %q. Resolve user-supplied relative paths against that directory and pass absolute paths to managed commands.", s.StartDir)
-	}
 	if s.Project.Common == "" {
+		instructions += fmt.Sprintf("\nThe user started AutoDev in %q. Resolve user-supplied relative paths against that directory and pass absolute paths to managed commands.", s.StartDir)
 		instructions += "\nThe Proxy working directory is a plain session directory. Use repo add to associate authorized Git repositories and specify --repo for Git work when the task or run does not already identify the repository."
 	}
 	if recoverMode {

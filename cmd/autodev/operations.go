@@ -378,7 +378,7 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply, 
 	}
 	prefix := tree + string(filepath.Separator)
 	inside := func(path string) bool { return path == tree || strings.HasPrefix(path, prefix) }
-	if inside(s.StartDir) {
+	if s.Project.Common == "" && inside(s.StartDir) {
 		return "worktree contains the original launch directory"
 	}
 	if force {
