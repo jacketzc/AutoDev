@@ -624,7 +624,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 				}
 				r.Round = len(task.Rounds)
 			} else {
-				last, err := recoverableWorker(dir, task, o.prompt)
+				last, err := recoverableWorker(dir, s.Agent, task, workerHead, o.prompt)
 				if err != nil {
 					return err
 				}
@@ -958,7 +958,7 @@ func failedWorkerLaunch(dir, id string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-func recoverableWorker(dir string, task Task, request string) (Run, error) {
+func recoverableWorker(dir, backend string, task Task, current, request string) (Run, error) {
 	var last Run
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
@@ -978,12 +978,24 @@ func recoverableWorker(dir string, task Task, request string) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	result := state.Result
-	completed := result != nil && successfulTurn(*result)
+	var completed bool
+	committed := current != last.Base
+	if result := state.Result; result != nil {
+		completed = successfulTurn(*result)
+		committed = committed || result.Head != "" && result.Head != last.Base
+	} else {
+		stdout := filepath.Join(runDir(dir, last.ID), "stdout")
+		if backend == dshAgent {
+			_, _, err := readDSHExecution(stdout, last)
+			completed = err == nil
+		} else {
+			id, turn, _ := executionEvents(stdout, last.Resume)
+			completed = id != "" && turn == "turn.completed"
+		}
+	}
 	// An initial uncommitted draft may continue under the original task
 	// request. A new instruction after a completed turn is a repair.
-	if state.Captured != "" || completed && (last.Round > 0 || result.Head != "" && result.Head != last.Base ||
-		request != task.Prompt) {
+	if state.Captured != "" || completed && (last.Round > 0 || committed || request != task.Prompt) {
 		return Run{}, errors.New("a completed Worker result requires --fix or --remedy for further Worker repair")
 	}
 	return last, nil

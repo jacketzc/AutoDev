@@ -631,9 +631,15 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
 
     draft_run = start(first, "attached-draft", "NO_COMMIT", "--repo", repo_id)
     draft_tree = Path(wait(first, draft_run)["Tree"])
-    for operation in [("start","worker","--task","attached-draft"),("resume",draft_run)]:
-        assert "--fix or --remedy" in invoke("agent",*operation,"--prompt","change draft approach",
-                                             session=first,ok=False)
+    draft_result=sessions/first/"runs"/draft_run/"result.json"
+    saved_draft_result=draft_result.read_bytes()
+    for lose_result in (False,True):
+        if lose_result:
+            draft_result.unlink()
+        for operation in [("start","worker","--task","attached-draft"),("resume",draft_run)]:
+            assert "--fix or --remedy" in invoke("agent",*operation,"--prompt","change draft approach",
+                                                 session=first,ok=False)
+    draft_result.write_bytes(saved_draft_result)
     replacement = wait(first, start(first, "attached-draft", "NO_COMMIT"))
     assert replacement["Repo"] == repo_id and replacement["Tree"] == str(draft_tree)
     assert (draft_tree/"attached-draft.txt").exists()
