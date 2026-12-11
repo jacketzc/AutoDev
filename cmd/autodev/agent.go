@@ -922,10 +922,10 @@ func captureProxyRepair(dir string, s Session, source Run, round Round, target s
 	if err := cleanTree(source.Tree); err != nil {
 		return err
 	}
-	if target == round.Head {
-		return errors.New("commit the Proxy repair before capture")
+	if target == round.Head || !ancestor(source.Tree, round.Head, target) {
+		return errors.New("commit the Proxy repair on top of the reserved HEAD before capture")
 	}
-	if target == source.Base || !ancestor(source.Tree, source.Base, target) {
+	if !ancestor(source.Tree, source.Base, target) {
 		return errors.New("no descendant commit on the worker baseline")
 	}
 	r := Run{ID: round.Run, Role: "worker", Task: source.Task, Repo: source.Repo, Tree: source.Tree,
@@ -960,21 +960,32 @@ func failedWorkerLaunch(dir, id string) bool {
 	if !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	// The Worker tree lock rules out a launch still in progress. The
-	// Runner writes its identity before it can start the native process.
-	_, err = os.Stat(filepath.Join(path, "runner.json"))
-	return errors.Is(err, os.ErrNotExist)
+	// The tree lock rules out a launch still in progress. A Runner
+	// identity alone is not evidence that its native process started.
+	if _, err := os.Stat(filepath.Join(path, "worker-started")); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	// The child can publish output even if its Runner was interrupted
+	// immediately after starting it.
+	output, err := os.Stat(filepath.Join(path, "stdout"))
+	return errors.Is(err, os.ErrNotExist) || err == nil && output.Size() == 0
 }
 
 func recoverableWorker(dir string, task Task) (Run, error) {
 	var last Run
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
-		if err == nil && r.Role == "worker" && r.Task == task.ID && r.Repo == task.Repo &&
-			r.Round <= len(task.Rounds) && r.Started.After(last.Started) &&
-			(len(r.Args) == 0 || !failedWorkerLaunch(dir, id)) {
-			last = r
+		if err != nil || r.Role != "worker" || r.Task != task.ID || r.Repo != task.Repo ||
+			r.Round > len(task.Rounds) || !r.Started.After(last.Started) {
+			continue
 		}
+		if r.Round > 0 {
+			round := task.Rounds[r.Round-1]
+			if round.Run == id && round.Kind != "proxy" && failedWorkerLaunch(dir, id) {
+				continue
+			}
+		}
+		last = r
 	}
 	if last.ID == "" {
 		return last, nil

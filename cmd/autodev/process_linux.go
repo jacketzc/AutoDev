@@ -497,6 +497,11 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 		return err
 	}
 	result.BeforeLaunch = false
+	if r.Role == "worker" {
+		if err := atomicFile(filepath.Join(path, "worker-started"), nil); err != nil {
+			fmt.Fprintln(os.Stderr, "record native Worker launch:", err)
+		}
+	}
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
 	ticker := time.NewTicker(250 * time.Millisecond)

@@ -233,8 +233,13 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     history=json.loads(limited_task.read_text())
     for entry in history["Rounds"]:
         entry.pop("Run")
-    history["Rounds"].append({"Number":4,"Kind":"authorized","Remedy":True,
-                              "Reason":"interrupted before launch","Run":"orphaned-launch"})
+    for orphan in ("orphaned-launch","orphaned-runner"):
+        history["Rounds"].append({"Number":len(history["Rounds"])+1,"Kind":"authorized","Remedy":True,
+                                  "Reason":"interrupted before launch","Run":orphan})
+    runner_dir=sessions/third/"runs/orphaned-runner"
+    runner_dir.mkdir()
+    (runner_dir/"runner.json").write_text("{}")
+    (runner_dir/"stdout").touch()
     limited_task.write_text(json.dumps(history))
     invoke("resume",third)
 
@@ -254,9 +259,15 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         limited=cli("agent","resume",limited,"--remedy",f"authorized approach {i}",
                     "--prompt",f"AUTHORIZED_{i}",session=third)["id"]
         assert wait(third,limited)["Result"]["Exit"]==0
+        if i==0:
+            first_granted=sessions/third/"runs"/limited
+            assert (first_granted/"worker-started").exists()
+            saved_result=(first_granted/"result.json").read_bytes()
+            (first_granted/"result.json").unlink()
         invoke("resume",third)
     assert "no maintainer grant remains" in invoke("agent","resume",limited,"--remedy","extra",
                                                   "--prompt","blocked",session=third,ok=False)
+    (first_granted/"result.json").write_bytes(saved_result)
     assert "prior candidate failed review" in invoke("git","integrate","--from",limited,
                                                       "--reason","bypass",session=third,ok=False)
 
@@ -269,7 +280,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
                                                   "--prompt","blocked",session=third,ok=False)
     history=json.loads(limited_task.read_text())
     assert history["RemedyGrants"]==[2,1]
-    assert [r.get("Kind") for r in history["Rounds"]]==[None,None,None]+["authorized"]*5
+    assert [r.get("Kind") for r in history["Rounds"]]==[None,None,None]+["authorized"]*6
     assert wait(third,defective_review)==old_review
 
     # Take over after the budget is exhausted, including after a Proxy resume.
@@ -294,6 +305,12 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
                                                    "--prompt","blocked",session=session,ok=False)
         source_state=wait(session,source)
         worker_tree=Path(source_state["Tree"])
+        # Moving to an older checked-in result does not qualify as a repair.
+        prior=git("rev-parse","HEAD^",cwd=worker_tree)
+        git("reset","--hard",prior,cwd=worker_tree)
+        assert "commit the Proxy repair" in invoke("agent","capture",source,"--proxy-repair",
+                                                   session=session,ok=False)
+        git("reset","--hard",reservation["Head"],cwd=worker_tree)
         (worker_tree/f"{task}.txt").write_text("PROXY FIX\n")
         git("add",f"{task}.txt",cwd=worker_tree)
         git("commit","-m","Proxy fix",cwd=worker_tree)
