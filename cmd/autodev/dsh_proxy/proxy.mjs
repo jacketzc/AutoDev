@@ -23,7 +23,7 @@ Wait and inspect: ["agent","wait","--timeout","60s","WORKER_RUN"]. Use ["agent",
 If Git writes are refused, inspect the worktree and hand off explicit paths: ["agent","capture","WORKER_RUN","--commit-message","Implement feature","--","path/to/file"].
 Review the exact result: ["agent","start","reviewer","--for","WORKER_RUN","--prompt","Review the requirement and the exact change."]
 Repair and re-review: ["agent","resume","WORKER_RUN","--fix","--prompt","Current defect and related regression evidence"] and ["agent","resume","REVIEWER_RUN","--for","CORRECTED_WORKER_RUN","--prompt","Open findings and relevant evidence"].
-For an inactive runtime interruption, use agent resume without --fix or --remedy when exact recovery is available.
+For an inactive runtime interruption, resume with the same Worker request and omit --fix and --remedy.
 Integrate: ["git","integrate","--from","WORKER_RUN","--review","REVIEWER_RUN"].
 Run project checks or a preview: ["preview","start","--source","--","COMMAND","ARG"], then ["preview","status","PREVIEW_RUN"].
 When a session note is needed, use ["session","record","--kind","KIND","--text","TEXT"]. Kinds: requirement, disposition, acceptance, delivery, pause, complete. Acceptance and delivery require --commit COMMIT and explicit Human authorization of the exact scope.

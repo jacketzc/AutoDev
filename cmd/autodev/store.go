@@ -91,7 +91,8 @@ type Run struct {
 	Repo                                                                  string `json:",omitempty"`
 	Image                                                                 string `json:",omitempty"`
 	WorkspaceSource                                                       bool
-	WorkerInput                                                           bool `json:",omitempty"`
+	WorkerRequestKey                                                      string `json:",omitempty"`
+	WorkerInput                                                           bool   `json:",omitempty"`
 	Round                                                                 int
 	Args                                                                  []string
 	Owner                                                                 process

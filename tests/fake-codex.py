@@ -38,7 +38,7 @@ elif args[0] == "exec":
     thread = args[-2] if args[1] == "resume" else str(uuid.uuid4())
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
-    if "HOLD" in prompt:
+    if "HOLD" in prompt or os.getenv("AUTODEV_TEST_HOLD"):
         time.sleep(30)
     if "AFTER_PROXY_EXIT" in prompt:
         time.sleep(1)

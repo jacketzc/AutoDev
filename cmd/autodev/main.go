@@ -70,7 +70,7 @@ Omitted --effort uses the backend default on start. Resume inherits omitted sett
 Status lists active runs and the latest handoff per task and role. Use status RUN or result RUN for full details and logs.
 ResumeRun points to an earlier resumable run when the latest handoff has no native ID.
 Find older run IDs under executions in autodev status SESSION_ID.
-Resume inactive runs with the current request, or start a replacement Worker with the same --task.
+Resume inactive Workers with their original run request, or start a replacement with that request and the same --task.
 Use --fix or --remedy only for code defects.
 For a review retry on the same target, omit --for. For standalone integration review use
   agent start reviewer --head COMMIT --base COMMIT --prompt TEXT [--model NAME] [--effort LEVEL]
@@ -614,7 +614,24 @@ func inspect(dir string, s Session) error {
 	if err != nil {
 		issue = err.Error()
 	}
-	return emit(map[string]any{"session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
+	allowances := map[string]remedyAllowance{}
+	taskDir := filepath.Join(dir, "tasks")
+	tasks, err := os.ReadDir(taskDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, entry := range tasks {
+		name := strings.TrimSuffix(entry.Name(), ".json")
+		if entry.IsDir() || name == entry.Name() || !identifier.MatchString(name) {
+			continue
+		}
+		var task Task
+		if readJSON(taskPath(dir, name), &task) == nil && task.ID == name && len(task.RemedyGrants) > 0 {
+			_, used, _ := workerRepairUsage(dir, task)
+			allowances[task.ID] = authorizedRemedies(task, used)
+		}
+	}
+	return emit(map[string]any{"remedy_allowances": allowances, "session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
 }
 
 func stopSession(dir string, s Session, intent string) error {

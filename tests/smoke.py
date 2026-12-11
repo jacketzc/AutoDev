@@ -45,7 +45,16 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     def start(session,task,prompt="WORKS",*args):
         return cli("agent","start","worker","--task",task,"--prompt",prompt,*args,session=session)["id"]
     def wait(session,run):
-        return cli("agent","wait","--timeout","9s",run,session=session)[0]
+        response=cli("agent","wait","--timeout","9s",run,session=session)
+        if isinstance(response,dict) and response.get("timed_out"):
+            status=cli("agent","status",run,session=session)
+            logs=sessions/session/"runs"/run
+            tails={name:(logs/name).read_bytes()[-4096:].decode(errors="replace")
+                   for name in ("stdout","stderr","runner.stderr","result.json")
+                   if (logs/name).is_file()}
+            raise AssertionError(f"agent wait timed out: {response!r}; status={status!r}; logs={tails!r}")
+        assert isinstance(response,list) and len(response)==1 and response[0]["ID"]==run,response
+        return response[0]
     def preview_wait(session,run):
         for _ in range(75):
             status=cli("preview","status",run,session=session)["execution"]
@@ -151,12 +160,21 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert cli("agent","result",incomplete,session=third)["execution"]==interrupted
     assert cli("agent","wait","--any",incomplete,session=third)==interrupted
     # A failed no-charge continuation must leave the same native thread resumable.
+    for legacy in (False,True):
+        if legacy:
+            worker_record=logs/"run.json"
+            record=json.loads(worker_record.read_text())
+            record.pop("WorkerRequestKey")
+            worker_record.write_text(json.dumps(record))
+        for operation in (("resume",incomplete),("start","worker","--task","incomplete")):
+            assert "runtime recovery keeps" in invoke("agent",*operation,"--prompt","new defect work",
+                                                      session=third,ok=False)
     broken=root/"missing-interpreter"
     broken.write_text("#!/no-such-autodev-interpreter\n")
     broken.chmod(0o700)
     config.write_text(f'[agents.codex]\nexecutable = "{broken}"\n')
     try:
-        failed_retry=cli("agent","resume",incomplete,"--prompt","launch failure",session=third)["id"]
+        failed_retry=cli("agent","resume",incomplete,"--prompt","MISSING_TERMINAL",session=third)["id"]
         assert wait(third,failed_retry)["Result"]["BeforeLaunch"]
         # Also model a Runner spawn failure that recorded only an error.
         failed_result=sessions/third/"runs"/failed_retry/"result.json"
@@ -165,11 +183,17 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         failed_result.write_text(json.dumps(evidence))
     finally:
         config.unlink()
-    retry=cli("agent","resume",incomplete,"--effort","high","--prompt","RECOVERED_HOLD",session=third)["id"]
+    env["AUTODEV_TEST_HOLD"]="1"
+    try:
+        retry=cli("agent","resume",incomplete,"--effort","high","--prompt","MISSING_TERMINAL",session=third)["id"]
+    finally:
+        env.pop("AUTODEV_TEST_HOLD")
     try:
         listing=cli("agent","status",session=third)
         assert listing[0]["ID"]==retry and listing[0]["Status"] in {"starting","running"}
         assert "Model" not in listing[0] and "Args" not in listing[0]
+        timeout=cli("agent","wait","--timeout","0s",retry,session=third)
+        assert timeout["timed_out"] and not timeout["finished"],timeout
         duplicate=invoke("agent","resume",incomplete,"--prompt","duplicate",session=third,ok=False)
         assert "resource_busy" in duplicate
     finally:
@@ -188,7 +212,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         json.dumps({"type":"turn.completed"})+"\n")
     (stopped_logs/"result.json").unlink()
     try:
-        retry_after_stop=cli("agent","resume",retry,"--prompt","WORKS",session=third)["id"]
+        retry_after_stop=cli("agent","resume",retry,"--prompt","MISSING_TERMINAL",session=third)["id"]
         assert wait(third,retry_after_stop)["Round"]==0
     finally:
         (stopped_logs/"stdout").write_bytes(stopped_stdout)
@@ -256,6 +280,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         sentinel.touch()
         assert process.wait(timeout=10)==0
     cli("session","grant-remedy",third,"--task","limited","--count","2")
+    assert cli("status",third)["remedy_allowances"]["limited"]=={"Granted":2,"Used":0,"Remaining":2}
 
     # Emulate legacy rounds and interruption after persisting the reservation
     # but before creating a Runner. Both histories survive session resume.
@@ -307,6 +332,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
                                                   "--prompt","blocked",session=third,ok=False)
     history=json.loads(limited_task.read_text())
     assert history["RemedyGrants"]==[2,1]
+    assert cli("status",third)["remedy_allowances"]["limited"]=={"Granted":3,"Used":3,"Remaining":0}
     assert [r.get("Kind") for r in history["Rounds"]]==[None,None,None]+["authorized"]*6
     assert wait(third,defective_review)==old_review
 

@@ -8,7 +8,7 @@ Worker 和 Reviewer 共享 `codex exec` 执行层。Worker 使用目标 Worktree
 
 各个 Worker 有独立 Worktree，创建时绑定实际 Commit。Worker 完成但原生沙盒禁止写入 Git 元数据时，Proxy 可在检查文件后对一次 `agent capture RUN --commit-message MESSAGE -- PATHS` 申请原生权限。该命令只提交指定路径并记录准确版本，裸 `agent capture RUN` 仍可登记已完成的提交。复审修订版时，`agent resume REVIEWER_RUN --for CORRECTED_WORKER_RUN --prompt TEXT` 在原独立线程中检查新的精确目标。默认从最新集成 HEAD 开始，也可指定适用基线。集成选择记录的精确版本，按基线范围执行 Git cherry-pick。冲突保留原生状态，可在确认解决并重验后使用 `git integrate ... --resolved HEAD` 登记结果。若回到原 HEAD，显式 `--retry` 可重试先前的同一集成。集成记录仅反映本地成果。认可与正式交付权限用不同记录，目标变化与中断恢复由 Proxy 核对实际 Git 状态后决定。
 
-Worker 用 `--fix` 启动常规返工，用 `--remedy REASON` 启动补救。常规额度非零且用完时可自动补救一次，之后使用维护者为该会话及任务授权的次数。原生 Proxy 退出后，维护者在终端运行 `autodev session grant-remedy SESSION_ID --task NAME [--count N]`，可重复追加授权。Runner 在原生进程启动后先保存启动凭据，再向进程传入 Worker 请求。未完成这次交接的轮次保留运行证据并释放额度。执行中断后可继续最近一次未完成的运行。已结束的初始任务若只有未提交草稿，可按原任务指示继续。变更指示或修复已提交成果须计入新的 Worker 轮次。
+Worker 用 `--fix` 启动常规返工，用 `--remedy REASON` 启动补救。常规额度非零且用完时可自动补救一次，之后使用维护者为该会话及任务授权的次数。原生 Proxy 退出后，维护者在终端运行 `autodev session grant-remedy SESSION_ID --task NAME [--count N]`，可重复追加授权。Runner 在原生进程启动后先保存启动凭据，再向进程传入 Worker 请求。未完成这次交接的轮次保留运行证据并释放额度。执行中断后可按原请求继续最近一次未完成的 Worker 运行。旧执行可依据保留的请求恢复，更早的记录使用原任务指示。可用 `autodev status SESSION_ID` 查看各任务的 `remedy_allowances`，其中 `Granted`、`Used`、`Remaining` 分别为人工授权、已消耗和剩余次数。已结束的初始任务若只有未提交草稿，可按原任务指示继续。变更指示或修复已提交成果须计入新的 Worker 轮次。
 
 Proxy 使用 `session round --task NAME` 接管空闲的 Worker 工作树。接管期间同一工作树暂停启动 Worker、Reviewer、集成和清理。若放弃接管，可用 `session round --task NAME --cancel` 释放工作树，已有改动仍保留。Proxy 用原生 Git 提交修复，再用 `agent capture WORKER_RUN --proxy-repair` 登记准确提交。该命令返回新的成果 ID，可用于 `agent resume REVIEWER_RUN --for ID` 或发起新的独立复审。已有运行、提交、审查与授权历史保留。此前独立审查失败的任务在集成修复版时需要提供修复提交的有效通过审查。
 

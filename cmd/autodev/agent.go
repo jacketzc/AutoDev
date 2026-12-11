@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
@@ -633,6 +634,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 				}
 				r.Round = last.Round
 			}
+			r.WorkerRequestKey = hashKey(o.prompt)
 			r.Prompt = workerRequest(dir, r, task, workerHead, o.prompt)
 			if err := writeJSON(path, task); err != nil {
 				return err
@@ -998,18 +1000,20 @@ func recoverableWorker(dir, backend string, task Task, current, request string) 
 	if state.Captured != "" || completed && (last.Round > 0 || committed || request != task.Prompt) {
 		return Run{}, errors.New("a completed Worker result requires --fix or --remedy for further Worker repair")
 	}
+	if !sameWorkerRequest(last, task, request) {
+		return Run{}, errors.New("runtime recovery keeps the previous Worker request; use --fix or --remedy for a new defect repair")
+	}
 	return last, nil
 }
 
-func nextRound(dir string, t *Task, max int, remedy, run string) error {
-	normal, used, automaticRemedy := 0, 0, false
-	for _, round := range t.Rounds {
+func workerRepairUsage(dir string, task Task) (normal, authorized int, automaticRemedy bool) {
+	for _, round := range task.Rounds {
 		if round.Kind == "proxy" || failedWorkerLaunch(dir, round.Run) {
 			continue
 		}
 		switch {
 		case round.Kind == "authorized":
-			used++
+			authorized++
 		case round.Remedy:
 			automaticRemedy = true
 		default:
@@ -1017,6 +1021,43 @@ func nextRound(dir string, t *Task, max int, remedy, run string) error {
 		}
 	}
 
+	return normal, authorized, automaticRemedy
+}
+
+func sameWorkerRequest(run Run, task Task, request string) bool {
+	if run.WorkerRequestKey != "" {
+		return run.WorkerRequestKey == hashKey(request)
+	}
+	// Legacy Worker records include the rendered request. A retry may
+	// reuse that request, or the original task text for older records
+	// that do not identify their request.
+	const separator = "\nCurrent request:\n"
+	if strings.Contains(run.Prompt, separator) {
+		return strings.HasSuffix(run.Prompt, separator+request+"\n")
+	}
+	return task.Prompt == request
+}
+
+type remedyAllowance struct {
+	Granted   *big.Int
+	Used      int
+	Remaining *big.Int
+}
+
+func authorizedRemedies(task Task, used int) remedyAllowance {
+	total := new(big.Int)
+	for _, count := range task.RemedyGrants {
+		total.Add(total, big.NewInt(int64(count)))
+	}
+	remaining := new(big.Int).Sub(total, big.NewInt(int64(used)))
+	if remaining.Sign() < 0 {
+		remaining.SetInt64(0)
+	}
+	return remedyAllowance{Granted: total, Used: used, Remaining: remaining}
+}
+
+func nextRound(dir string, t *Task, max int, remedy, run string) error {
+	normal, used, automaticRemedy := workerRepairUsage(dir, *t)
 	kind := ""
 	switch {
 	case remedy == "":
@@ -1033,13 +1074,7 @@ func nextRound(dir string, t *Task, max int, remedy, run string) error {
 	case max > 0 && !automaticRemedy:
 		// Keep the existing single automatic remedy before using grants.
 	default:
-		for _, count := range t.RemedyGrants {
-			used -= count
-			if used < 0 {
-				break
-			}
-		}
-		if used >= 0 {
+		if authorizedRemedies(*t, used).Remaining.Sign() == 0 {
 			if automaticRemedy {
 				return errors.New("the extra remedy has already been used; no maintainer grant remains")
 			}
