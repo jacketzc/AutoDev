@@ -65,7 +65,7 @@ func readDSHResult(dir string, s Session, r Run, runner process, files []*os.Fil
 	repair.Resume = id
 	repair.Prompt = dshAgentInput(Run{Role: r.Role, Task: r.Task, Base: r.Base, Head: r.Head,
 		Prompt: "Re-emit your previous review for the same target using the schema. Return only JSON. Preserve findings and verdict. Validation failed: " + result.FormatIssue})
-	repair.Args, err = prepareDSHHeadless(dir, repair, r.Args[0], credentials)
+	repair.Args, err = prepareDSHHeadless(dir, repair, r.Args[0], credentials, dshModelRoute(c))
 	if err != nil {
 		result.Issue = err.Error()
 		return

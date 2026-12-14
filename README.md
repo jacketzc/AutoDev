@@ -123,6 +123,8 @@ npm ls --prefix "$dsh_dir" --depth=0
 
 首次启动时，在向导里选择 DeepSeek Harness，并按提示输入 `$dsh_dir/node_modules` 对应的绝对路径。已有配置时，运行 `autodev config --edit`，将该路径写入 `[agents.deepseek]` 下的 `tui_modules`。若启动器不在 `PATH` 中，可通过 `executable` 指定其绝对路径。然后运行 `autodev --agent deepseek /path/to/project`。
 
+默认走 DeepSeek 订阅账号路由。使用 Messages 兼容端点（例如公司网关）时，在同一节设置 `provider = "deepseek-official"`、`model` 与 `base_url`：Proxy 与 Headless 都会启用该提供方并停用账号路由，凭据仍从 `credentials` 指向的 DSH 凭据库读取 `DEEPSEEK_API_KEY`。配置项见[示例配置](config.example.toml)。
+
 DSH Proxy 通过 `autodev_managed` 和原生审批协调开发。Worker 和 Reviewer 使用官方 `dsh headless`。AutoDev 二进制、DSH 启动器、TUI 模块和会话状态目录须位于 `/tmp`、系统临时目录（可由 `TMPDIR` 指定）及集成工作树之外，Git 元数据也须位于 `/tmp` 之外。该后端不支持自动审批、视觉审查、桌面自动化、MCP 或子 Agent。 [示例配置](config.example.toml)
 
 ## 演示

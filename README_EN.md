@@ -123,6 +123,8 @@ If you need to sign in, open the native login UI with `dsh web` and complete sig
 
 At first launch, choose DeepSeek Harness in the wizard and enter the absolute `$dsh_dir/node_modules` path when asked for the TUI modules. With an existing config, run `autodev config --edit` and set `tui_modules` to that absolute path under `[agents.deepseek]`. If the launcher is outside `PATH`, set `executable` to its absolute path. Then run `autodev --agent deepseek /path/to/project`.
 
+The subscription account route is the default. To use a Messages-compatible endpoint such as an internal gateway, set `provider = "deepseek-official"` together with `model` and `base_url` in the same section: both the Proxy and Headless launches enable that provider and disable the account route, while credentials still come from the `DEEPSEEK_API_KEY` reference in the DSH store named by `credentials`. See the [example config](config.example.toml).
+
 The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use official `dsh headless`. Keep the AutoDev binary, DSH launcher, TUI modules, and session state outside `/tmp`, the system temporary directory (which can be set by `TMPDIR`), and the integration worktree. Keep Git metadata outside `/tmp`. Automatic approval, visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
 
 ## Demo

@@ -32,6 +32,9 @@ type AgentPrograms struct {
 		Executable  string `toml:"executable"`
 		TUIModules  string `toml:"tui_modules"`
 		Credentials string `toml:"credentials"`
+		Provider    string `toml:"provider"`
+		Model       string `toml:"model"`
+		BaseURL     string `toml:"base_url"`
 	} `toml:"deepseek"`
 }
 
@@ -131,6 +134,8 @@ func defaultConfig() Config {
 	c := Config{Workers: 3, Reviewers: 2, Retries: 2, Visual: true, Desktop: "temporary", DefaultAgent: codexAgent}
 	c.Agents.Codex.Executable = codexAgent
 	c.Agents.DeepSeek.Executable = "dsh"
+	c.Agents.DeepSeek.Provider = dshAccountProvider
+	c.Agents.DeepSeek.Model = dshProfileDefaultModel
 	return c
 }
 
@@ -188,10 +193,10 @@ func validateConfig(c Config) error {
 	}
 	switch c.Desktop {
 	case "temporary", "session", "disabled":
-		return nil
 	default:
 		return errors.New("desktop_control must be temporary, session or disabled")
 	}
+	return validateDSHRoute(c.Agents.DeepSeek.Provider, c.Agents.DeepSeek.Model, c.Agents.DeepSeek.BaseURL)
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`)

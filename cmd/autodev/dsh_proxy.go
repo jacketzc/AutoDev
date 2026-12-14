@@ -19,7 +19,7 @@ var dshProxyCredentials []byte
 
 // prepareDSHProxy runs under the caller's proxy lease. The caller must only
 // accept binding.json for this generation and the live process it starts.
-func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions, bin, executable, tuiModules, credentials string) (*exec.Cmd, error) {
+func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions, bin, executable, tuiModules, credentials string, route dshRoute) (*exec.Cmd, error) {
 	if !identifier.MatchString(sessionID) || !identifier.MatchString(generation) || expectedID != "" && !threadID.MatchString(expectedID) {
 		return nil, fmt.Errorf("invalid DSH Proxy session, generation, or native ID")
 	}
@@ -106,7 +106,8 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 	} else if err != nil {
 		return nil, err
 	}
-	tuiConfig := map[string]any{"backend": "dsh", "provider": "deepseek-account", "model": "deepseek-v4-flash", "effort": "low", "fullscreen": false,
+	route = route.normalized()
+	tuiConfig := map[string]any{"backend": "dsh", "provider": route.Provider, "model": route.Model, "effort": "low", "fullscreen": false,
 		"modes": []map[string]any{{"id": "default", "plan": false, "sandbox": "workspace-write", "approval": "ask"}}}
 	if expectedID != "" {
 		tuiConfig["sessionId"] = expectedID
@@ -130,6 +131,13 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 			map[string]any{"insert": []map[string]any{{"id": "autodev-dsh-credentials", "name": reader, "config": map[string]string{
 				"path": credentials, "module": filepath.Join(modules, "@deepseek-ai/dsh-credentials-local/lib/index.js"),
 			}}}})
+	}
+	if route.Provider == dshOfficialProvider {
+		llm := map[string]any{"id": "llm-deepseek", "disabled": false}
+		if route.BaseURL != "" {
+			llm["config"] = map[string]string{"baseURL": route.BaseURL}
+		}
+		patch = append(patch, map[string]any{"id": dshAccountProvider, "disabled": true}, llm)
 	}
 	patchPath := filepath.Join(launch, "profile.yml")
 	if err := writeJSON(patchPath, patch); err != nil {

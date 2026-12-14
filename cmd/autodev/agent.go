@@ -591,7 +591,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 		if err != nil {
 			return err
 		}
-		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials)
+		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials, dshModelRoute(c))
 		if err != nil {
 			return err
 		}

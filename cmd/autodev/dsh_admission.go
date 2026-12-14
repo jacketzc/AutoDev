@@ -88,7 +88,7 @@ func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions 
 		return errors.New("invalid saved DeepSeek Session ID; use resume --recover")
 	}
 	tree := integration(dir)
-	cmd, err := prepareDSHProxy(dir, tree, s.ID, expected, control.Token, instructions, bin, executable, modules, credentials)
+	cmd, err := prepareDSHProxy(dir, tree, s.ID, expected, control.Token, instructions, bin, executable, modules, credentials, dshModelRoute(c))
 	if err != nil {
 		return err
 	}
