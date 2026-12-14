@@ -43,7 +43,7 @@ jobs:
       - name: Package and smoke test the versioned binary
         shell: bash
         run: |
-          scripts/package-linux-amd64.sh "$RELEASE_VERSION"
+          scripts/package-linux-amd64.sh "$RELEASE_VERSION" --windows
           (cd dist && sha256sum -c SHA256SUMS)
           tar -xzf dist/autodev-linux-amd64.tar.gz -C dist autodev LICENSE THIRD_PARTY_NOTICES.txt
           cmp LICENSE dist/LICENSE
@@ -51,15 +51,45 @@ jobs:
           python3 tests/smoke.py ./dist/autodev
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-amd64-prerelease
+          name: amd64-prerelease
           path: |
             dist/autodev-linux-amd64.tar.gz
+            dist/autodev-windows-amd64.zip
             dist/SHA256SUMS
             docs/RELEASE_NOTES.md
           if-no-files-found: error
 
-  publish:
+  windows:
     needs: package
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amd64-prerelease
+      - run: go test ./...
+      - name: Check packaged binary on Windows
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          Expand-Archive dist/autodev-windows-amd64.zip dist/windows
+          if ((./dist/windows/autodev.exe --version) -ne "autodev $env:RELEASE_VERSION") { throw "Version mismatch" }
+          python tests/smoke.py ./dist/windows/autodev.exe
+
+  publish:
+    needs: [package, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -67,7 +97,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: linux-amd64-prerelease
+          name: amd64-prerelease
       - name: Verify destination tag and create prerelease
         shell: bash
         env:
@@ -88,6 +118,6 @@ jobs:
             exit 1
           fi
 
-          gh release create "$RELEASE_VERSION" dist/autodev-linux-amd64.tar.gz dist/SHA256SUMS \
+          gh release create "$RELEASE_VERSION" dist/autodev-linux-amd64.tar.gz dist/autodev-windows-amd64.zip dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "AutoDev $RELEASE_VERSION" --notes-file docs/RELEASE_NOTES.md

@@ -45,12 +45,23 @@ jobs:
           python-version: '3.12'
       - run: go build -trimpath -buildvcs=false -o dist/autodev.exe ./cmd/autodev
       - run: go vet ./...
-      - run: go test -v ./...
+      - name: Windows unit tests
+        run: |
+          go test -v ./... 2>&1 | Tee-Object -Variable log
+          if ($LASTEXITCODE) {
+            $log | Where-Object { $_ -match 'FAIL|_test.go:[0-9]+:|panic:' } | Select-Object -First 30 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
       - name: Native CLI and simulated Codex workflow
+        if: ${{ !cancelled() }}
         run: |
           ./dist/autodev.exe --version
           ./dist/autodev.exe --help
-          python tests/smoke.py ./dist/autodev.exe
+          python tests/smoke.py ./dist/autodev.exe 2>&1 | Tee-Object -Variable log
+          if ($LASTEXITCODE) {
+            $log | Select-Object -Last 10 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
       - name: Official Codex protocol without authentication
         if: ${{ !cancelled() }}
         run: |
@@ -59,4 +70,8 @@ jobs:
           $env:CODEX_HOME = "$env:RUNNER_TEMP/codex-home"
           New-Item -ItemType Directory $env:CODEX_HOME
           $env:AUTODEV_TEST_CODEX = "$env:RUNNER_TEMP/cli/node_modules/.bin/codex.cmd"
-          go test -v -run '^TestOfficialCodex$' ./cmd/autodev
+          go test -v -run '^TestOfficialCodex$' ./cmd/autodev 2>&1 | Tee-Object -Variable log
+          if ($LASTEXITCODE) {
+            $log | Select-Object -Last 10 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
