@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,55 @@ import (
 
 const dshVersion = "0.2.2-rc.5"
 const dshTUIVersion = "0.20.2"
+
+// DSH ships two model routes: the DeepSeek subscription account (OAuth) and
+// the official Messages API, which an operator may point at a gateway.
+const (
+	dshAccountProvider  = "deepseek-account"
+	dshOfficialProvider = "deepseek-official"
+)
+
+// dshRoute is the native model route every DSH launch uses.
+type dshRoute struct {
+	Provider, Model, BaseURL string
+}
+
+func (r dshRoute) normalized() dshRoute {
+	if r.Provider == "" {
+		r.Provider = dshAccountProvider
+	}
+	if r.Model == "" {
+		r.Model = dshProfileDefaultModel
+	}
+	return r
+}
+
+func dshModelRoute(c Config) dshRoute {
+	return dshRoute{
+		Provider: c.Agents.DeepSeek.Provider,
+		Model:    c.Agents.DeepSeek.Model,
+		BaseURL:  c.Agents.DeepSeek.BaseURL,
+	}.normalized()
+}
+
+func validateDSHRoute(provider, model, baseURL string) error {
+	switch provider {
+	case "", dshAccountProvider, dshOfficialProvider:
+	default:
+		return fmt.Errorf("agents.deepseek.provider must be %s or %s", dshAccountProvider, dshOfficialProvider)
+	}
+	if model != "" && !dshHeadlessOption(model) {
+		return errors.New("agents.deepseek.model must be a model ID")
+	}
+	if baseURL != "" {
+		parsed, err := url.Parse(baseURL)
+		if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" ||
+			parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return errors.New("agents.deepseek.base_url must be an HTTP(S) root without credentials, query or fragment")
+		}
+	}
+	return nil
+}
 
 func validAgent(agent string) bool {
 	return agent == codexAgent || agent == dshAgent

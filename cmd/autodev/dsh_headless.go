@@ -75,7 +75,7 @@ func dshHeadlessArgs(executable, launch string, r Run) []string {
 	return append(args, "-")
 }
 
-func prepareDSHHeadless(dir string, r Run, executable, credentials string) ([]string, error) {
+func prepareDSHHeadless(dir string, r Run, executable, credentials string, route dshRoute) ([]string, error) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return nil, errors.New("DSH headless tool confinement requires Linux x86-64")
 	}
@@ -190,14 +190,22 @@ func prepareDSHHeadless(dir string, r Run, executable, credentials string) ([]st
 	if err != nil {
 		return nil, err
 	}
+	route = route.normalized()
 	model := r.Model
 	if model == "" {
 		// The native patch replaces this plugin's config, which requires a model.
-		model = dshProfileDefaultModel
+		model = route.Model
 	}
-	config := fmt.Sprintf("\n- id: credentials\n  disabled: false\n  config:\n    path: %s\n    watch: false\n"+
-		"- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: %s\n",
-		dshYAMLString(credentials), dshYAMLString(model))
+	config := fmt.Sprintf("\n- id: credentials\n  disabled: false\n  config:\n    path: %s\n    watch: false\n",
+		dshYAMLString(credentials))
+	if route.Provider == dshOfficialProvider {
+		config += fmt.Sprintf("- id: %s\n  disabled: true\n- id: llm-deepseek\n  disabled: false\n", dshAccountProvider)
+		if route.BaseURL != "" {
+			config += "  config:\n    baseURL: " + dshYAMLString(route.BaseURL) + "\n"
+		}
+	}
+	config += fmt.Sprintf("- id: agent-default-model\n  config:\n    provider: %s\n    model: %s\n",
+		dshYAMLString(route.Provider), dshYAMLString(model))
 	if r.Effort != "" {
 		config += "    reasoningEffort: " + dshYAMLString(r.Effort) + "\n"
 	}

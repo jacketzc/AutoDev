@@ -20,7 +20,7 @@ func TestDSHProxyRejectsControlInNativeTemporaryStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = prepareDSHProxy(dir, tree, filepath.Base(dir), "", "generation", "", executable, executable, dir, "")
+	_, err = prepareDSHProxy(dir, tree, filepath.Base(dir), "", "generation", "", executable, executable, dir, "", dshRoute{})
 	if err == nil || !strings.Contains(err.Error(), "native sandbox writable root") {
 		t.Fatalf("expected native temporary storage to be rejected, got %v", err)
 	}
@@ -40,7 +40,7 @@ func TestDSHProxyNativeHarness(t *testing.T) {
 	cmd, err := prepareDSHProxy(dir, filepath.Join(dir, "integration"), filepath.Base(dir),
 		os.Getenv("AUTODEV_TEST_DSH_PROXY_EXPECTED"), os.Getenv("AUTODEV_TEST_DSH_PROXY_GENERATION"),
 		"The synthetic AutoDev role marker is PROXY_NATIVE_9361.", filepath.Join(dir, "receipt"),
-		os.Getenv("AUTODEV_TEST_DSH_PROXY_EXECUTABLE"), os.Getenv("AUTODEV_TEST_DSH_PROXY_MODULES"), os.Getenv("AUTODEV_TEST_DSH_PROXY_CREDENTIALS"))
+		os.Getenv("AUTODEV_TEST_DSH_PROXY_EXECUTABLE"), os.Getenv("AUTODEV_TEST_DSH_PROXY_MODULES"), os.Getenv("AUTODEV_TEST_DSH_PROXY_CREDENTIALS"), dshRoute{})
 	if err != nil {
 		t.Fatal(err)
 	}

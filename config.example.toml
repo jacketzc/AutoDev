@@ -1,4 +1,4 @@
-# AutoDev V0.2.1.1 默认配置
+# AutoDev V0.2.1.2 默认配置
 # 首次交互式新建会话时，向导可保存到 ~/.config/autodev/config.toml。
 # 使用绝对 XDG_CONFIG_HOME 时，保存到 $XDG_CONFIG_HOME/autodev/config.toml。
 # 非交互调用无配置文件时，仍使用等效的内置默认值。
@@ -36,3 +36,9 @@ desktop_control = "temporary"
 # executable = "dsh"
 # tui_modules = "/absolute/path/to/verified/node_modules"
 # credentials = "/absolute/path/to/native/.credentials.yaml"
+# 模型路由。默认走 DeepSeek 订阅账号（deepseek-account）。
+# 使用 Messages 兼容端点时改为 deepseek-official 并填写 base_url，
+# 例如公司网关；凭据仍取自 credentials 指向的 DSH 凭据库。
+# provider = "deepseek-official"
+# model = "deepseek-flash"
+# base_url = "https://gateway.example/v1"

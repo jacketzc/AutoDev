@@ -199,7 +199,7 @@ func TestDSHHeadlessCommand(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", "/disallowed")
 	r := Run{ID: "r1", Role: "worker", Task: "test", Tree: tree, Prompt: "synthetic task", Model: "deepseek-v4-pro", Effort: "low"}
 	executable := filepath.Join(install, "dsh")
-	args, err := prepareDSHHeadless(dir, r, executable, credentials)
+	args, err := prepareDSHHeadless(dir, r, executable, credentials, dshRoute{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,13 +230,13 @@ func TestDSHHeadlessCommand(t *testing.T) {
 	workerHome, _, _ := dshHeadlessPaths(dir, r)
 	resume := r
 	resume.ID, resume.Resume = "r2", dshTestID
-	if _, err := prepareDSHHeadless(dir, resume, executable, credentials); err == nil {
+	if _, err := prepareDSHHeadless(dir, resume, executable, credentials, dshRoute{}); err == nil {
 		t.Fatal("resume accepted without native state")
 	}
 	if err := os.Mkdir(filepath.Join(workerHome, "harness", "sessions"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	resume.Args, err = prepareDSHHeadless(dir, resume, executable, credentials)
+	resume.Args, err = prepareDSHHeadless(dir, resume, executable, credentials, dshRoute{})
 	if err != nil || !slices.Contains(resume.Args, dshTestID) {
 		t.Fatalf("exact resume rejected: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestDSHHeadlessCommand(t *testing.T) {
 	if reviewerHome == workerHome {
 		t.Fatal("Reviewer reused Worker home")
 	}
-	reviewer.Args, err = prepareDSHHeadless(dir, reviewer, executable, credentials)
+	reviewer.Args, err = prepareDSHHeadless(dir, reviewer, executable, credentials, dshRoute{})
 	if err != nil || slices.Contains(reviewer.Args, "--add-dir") || !slices.Contains(reviewer.Args, "read-only") {
 		t.Fatalf("invalid Reviewer permissions: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestDSHHeadlessCommand(t *testing.T) {
 	inside := filepath.Join(tree, "synthetic-creds")
 	dshTestWrite(t, inside, "synthetic")
 	r.ID = "r4"
-	if _, err := prepareDSHHeadless(dir, r, executable, inside); err == nil {
+	if _, err := prepareDSHHeadless(dir, r, executable, inside, dshRoute{}); err == nil {
 		t.Fatal("credential reference inside tool-readable tree accepted")
 	}
 }
@@ -310,7 +310,7 @@ func TestDSHHeadlessNative(t *testing.T) {
 	for _, role := range []string{"worker", "reviewer"} {
 		t.Run(role, func(t *testing.T) {
 			r := Run{ID: "native-" + role, Role: role, Task: "synthetic", Tree: tree, Prompt: "Synthetic native preflight. Reply OK."}
-			r.Args, err = prepareDSHHeadless(dir, r, executable, credentials)
+			r.Args, err = prepareDSHHeadless(dir, r, executable, credentials, dshRoute{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -491,7 +491,7 @@ func TestDSHHeadlessNativeTurn(t *testing.T) {
 	for _, runID := range []string{"initial", "resume"} {
 		r.ID = runID
 		var err error
-		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials)
+		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials, dshRoute{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -530,5 +530,47 @@ func TestDSHHeadlessNativeTurn(t *testing.T) {
 	}
 	if calls.Load() != 4 || writes.Load() != 0 {
 		t.Fatalf("synthetic listener got %d model requests and %d tool requests", calls.Load(), writes.Load())
+	}
+}
+
+// TestDSHHeadlessOfficialRoute pins the gateway route: the generated profile
+// must enable the Messages provider, disable the subscription account, and
+// carry the configured base URL and model.
+func TestDSHHeadlessOfficialRoute(t *testing.T) {
+	root, dir, tree, _, credentials := dshTestWorktree(t)
+	install := filepath.Join(root, "official-install")
+	packageDir := filepath.Join(install, "node_modules", "@deepseek-ai", "dsh")
+	if err := os.MkdirAll(packageDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dshTestWrite(t, filepath.Join(packageDir, "package.json"), `{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5"}`)
+	for name, script := range map[string]string{"dsh": "#!/bin/sh\nexit 0\n", "node": "#!/bin/sh\necho v24.11.1\n"} {
+		if err := os.WriteFile(filepath.Join(install, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", install+":"+os.Getenv("PATH"))
+	executable := filepath.Join(install, "dsh")
+	route := dshRoute{Provider: dshOfficialProvider, Model: "deepseek-flash", BaseURL: "https://gateway.example/v1"}
+	r := Run{ID: "r1", Role: "worker", Task: "test", Tree: tree, Prompt: "synthetic task"}
+	args, err := prepareDSHHeadless(dir, r, executable, credentials, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := os.ReadFile(args[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"- id: " + dshAccountProvider + "\n  disabled: true\n",
+		"- id: llm-deepseek\n  disabled: false\n  config:\n    baseURL: \"https://gateway.example/v1\"\n",
+		"provider: \"deepseek-official\"\n    model: \"deepseek-flash\"\n",
+	} {
+		if !strings.Contains(string(profile), want) {
+			t.Fatalf("official route profile missing %q:\n%s", want, profile)
+		}
+	}
+	if strings.Contains(string(profile), "provider: \"deepseek-account\"\n    model:") {
+		t.Fatal("official route kept the account provider")
 	}
 }
