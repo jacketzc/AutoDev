@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -110,20 +111,38 @@ func (p process) interrupt() error {
 		return err
 	}
 	defer windows.CloseHandle(h)
+	// CTRL_C_EVENT cannot be scoped to a group. Never broadcast to group 0.
+	if windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(p.PID)) == nil {
+		state, err := windows.WaitForSingleObject(h, 2000)
+		if err != nil {
+			return err
+		}
+		if state == windows.WAIT_OBJECT_0 {
+			return nil
+		}
+	}
 	return windows.TerminateProcess(h, 1)
 }
 
-func interruptChild(cmd *exec.Cmd)  { cmd.Process.Kill() }
+func interruptChild(cmd *exec.Cmd) {
+	if p, err := identity(cmd.Process.Pid); err == nil && p.interrupt() == nil {
+		return
+	}
+	cmd.Process.Kill()
+}
+
 func (p process) wake() error       { return nil } // Runner polls stop.json every 250 ms.
 func notifyRunner(c chan os.Signal) { signal.Notify(c, os.Interrupt) }
 func checkRunner(process) error     { return nil }
 
-func startLeased(cmd *exec.Cmd, files []*os.File, runner bool) error {
-	attr := &syscall.SysProcAttr{}
+func startLeased(cmd *exec.Cmd, files []*os.File, runner bool, extra ...windows.Handle) error {
+	attr := &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 	var handles []string
 	for _, f := range files {
-		var duplicate windows.Handle
-		err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(f.Fd()), windows.CurrentProcess(), &duplicate, 0, true, windows.DUPLICATE_SAME_ACCESS)
+		extra = append(extra, windows.Handle(f.Fd()))
+	}
+	for _, src := range extra {
+		duplicate, err := inherit(src)
 		if err != nil {
 			return err
 		}
@@ -132,7 +151,7 @@ func startLeased(cmd *exec.Cmd, files []*os.File, runner bool) error {
 		handles = append(handles, strconv.FormatUint(uint64(duplicate), 10))
 	}
 	if runner {
-		attr.CreationFlags = windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS
+		attr.CreationFlags |= windows.DETACHED_PROCESS
 		cmd.Args[len(cmd.Args)-1] = strings.Join(handles, ",")
 	}
 	cmd.SysProcAttr = attr
@@ -159,73 +178,203 @@ func runnerFiles(arg string) ([]*os.File, error) {
 	return files, nil
 }
 
-type managed windows.Handle
+func inherit(src windows.Handle) (windows.Handle, error) {
+	var duplicate windows.Handle
+	err := windows.DuplicateHandle(windows.CurrentProcess(), src, windows.CurrentProcess(), &duplicate, 0, true, windows.DUPLICATE_SAME_ACCESS)
+	return duplicate, err
+}
 
-func (m managed) close() { windows.CloseHandle(windows.Handle(m)) }
+type managed struct {
+	job, child windows.Handle
+	input      <-chan error
+}
+
+func (m managed) close() {
+	windows.CloseHandle(m.child)
+	windows.CloseHandle(m.job)
+}
+
+func (m managed) wait(_ *exec.Cmd) (int, error) {
+	if _, err := windows.WaitForSingleObject(m.child, windows.INFINITE); err != nil {
+		return -1, err
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(m.child, &code); err != nil {
+		return -1, err
+	}
+	// A descendant may still have the read end of stdin.
+	for !m.drain(time.Time{}) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	inputErr := <-m.input
+	if code != 0 {
+		return int(code), fmt.Errorf("exit status %d", code)
+	}
+	if errors.Is(inputErr, windows.ERROR_BROKEN_PIPE) || errors.Is(inputErr, windows.ERROR_NO_DATA) {
+		inputErr = nil
+	}
+	return 0, inputErr
+}
+
 func (m managed) drain(_ time.Time) bool {
-	// Keep the leases until the last descendant has actually exited.
-	job := windows.Handle(m)
 	var info struct {
 		Times                                 [4]int64
 		PageFaults, Total, Active, Terminated uint32
 	}
-	if windows.QueryInformationJobObject(job, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil) == nil && info.Active == 0 {
+	if windows.QueryInformationJobObject(m.job, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil) == nil && info.Active == 0 {
 		return true
 	}
-	windows.TerminateJobObject(job, 1)
+	windows.TerminateJobObject(m.job, 1)
 	return false
 }
 
-func startManaged(cmd *exec.Cmd, _ []*os.File, _ process) (managed, error) {
+// A runner's handles can close in any order on a crash. This per-run copy
+// holds the same lease objects until the runner exits AND the job is empty.
+// Only inherited kernel handles are used. No PID lookup, polling of state
+// files or long-lived service is involved.
+func init() {
+	if len(os.Args) != 3 || os.Args[1] != "_drain" {
+		return
+	}
+	fields := strings.SplitN(os.Args[2], ",", 3)
+	if len(fields) != 3 {
+		os.Exit(1)
+	}
+	parent, e1 := strconv.ParseUint(fields[0], 10, 64)
+	job, e2 := strconv.ParseUint(fields[1], 10, 64)
+	if e1 != nil || e2 != nil {
+		os.Exit(1)
+	}
+	if _, err := windows.WaitForSingleObject(windows.Handle(parent), windows.INFINITE); err != nil {
+		os.Exit(1)
+	}
+	m := managed{job: windows.Handle(job)}
+	for !m.drain(time.Time{}) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	os.Exit(0)
+}
+
+func holdLeases(job windows.Handle, files []*os.File) error {
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	parent, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(os.Getpid()))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(parent)
+	guard := exec.Command(bin, "_drain", "")
+	if err := startLeased(guard, files, true, parent, job); err != nil {
+		return err
+	}
+	return guard.Process.Release()
+}
+
+func startManaged(cmd *exec.Cmd, files []*os.File, _ process) (managed, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return 0, err
+		return managed{}, err
 	}
-	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)))
+	if err == nil && len(files) != 0 {
+		err = holdLeases(job, files)
+	}
 	if err == nil {
-		// No user code can spawn a descendant before assignment succeeds.
-		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
-		if err = cmd.Start(); err == nil {
-			if err = attach(job, uint32(cmd.Process.Pid)); err == nil {
-				return managed(job), nil
-			}
-			cmd.Process.Kill()
-			cmd.Wait()
+		var m managed
+		m, err = createInJob(cmd, job)
+		if err == nil {
+			return m, nil
 		}
 	}
 	windows.CloseHandle(job)
-	return 0, err
+	return managed{}, err
 }
 
-func attach(job windows.Handle, pid uint32) error {
-	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
+// Go 1.23 SysProcAttr cannot supply PROC_THREAD_ATTRIBUTE_JOB_LIST.
+// Let CreateProcess assign the job atomically, before any child can run.
+func createInJob(cmd *exec.Cmd, job windows.Handle) (result managed, err error) {
+	const jobList = 0x0002000d
+	if cmd.Err != nil {
+		return managed{}, cmd.Err
+	}
+	if cmd.Env != nil {
+		return managed{}, errors.New("managed child must inherit the runner environment")
+	}
+	path, err := windows.UTF16PtrFromString(cmd.Path)
 	if err != nil {
-		return err
+		return managed{}, err
 	}
-	defer windows.CloseHandle(h)
-	if err := windows.AssignProcessToJobObject(job, h); err != nil {
-		return err
-	}
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	args, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(cmd.Args))
 	if err != nil {
-		return err
+		return managed{}, err
 	}
-	defer windows.CloseHandle(snapshot)
-	var entry windows.ThreadEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	for err = windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
-		if entry.OwnerProcessID != pid {
-			continue
-		}
-		thread, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
+	var dir *uint16
+	if cmd.Dir != "" {
+		dir, err = windows.UTF16PtrFromString(cmd.Dir)
 		if err != nil {
-			return err
+			return managed{}, err
 		}
-		defer windows.CloseHandle(thread)
-		_, err = windows.ResumeThread(thread)
-		return err
 	}
-	return fmt.Errorf("find suspended thread: %w", err)
+	attrs, err := windows.NewProcThreadAttributeList(2)
+	if err != nil {
+		return managed{}, err
+	}
+	defer attrs.Delete()
+	if err := attrs.Update(jobList, unsafe.Pointer(&job), unsafe.Sizeof(job)); err != nil {
+		return managed{}, err
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return managed{}, err
+	}
+	defer reader.Close()
+	defer func() {
+		if err != nil {
+			writer.Close()
+		}
+	}()
+	var si windows.StartupInfoEx
+	si.Cb = uint32(unsafe.Sizeof(si))
+	si.ProcThreadAttributeList = attrs.List()
+	si.Flags = windows.STARTF_USESTDHANDLES
+	stdout, _ := cmd.Stdout.(*os.File)
+	stderr, _ := cmd.Stderr.(*os.File)
+	var handles [3]windows.Handle
+	for i, f := range []*os.File{reader, stdout, stderr} {
+		if f == nil {
+			f, err = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+			if err != nil {
+				return managed{}, err
+			}
+			defer f.Close()
+		}
+		handles[i], err = inherit(windows.Handle(f.Fd()))
+		if err != nil {
+			return managed{}, err
+		}
+		defer windows.CloseHandle(handles[i])
+	}
+	si.StdInput, si.StdOutput, si.StdErr = handles[0], handles[1], handles[2]
+	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), unsafe.Sizeof(handles)); err != nil {
+		return managed{}, err
+	}
+	var pi windows.ProcessInformation
+	if err := windows.CreateProcess(path, args, nil, nil, true, windows.EXTENDED_STARTUPINFO_PRESENT, nil, dir, &si.StartupInfo, &pi); err != nil {
+		return managed{}, err
+	}
+	windows.CloseHandle(pi.Thread)
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		if cmd.Stdin != nil {
+			_, err = io.Copy(writer, cmd.Stdin)
+		}
+		writer.Close()
+		done <- err
+	}()
+	return managed{job, pi.Process, done}, nil
 }

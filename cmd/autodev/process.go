@@ -431,7 +431,12 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 		result.BeforeLaunch = false
 	}
 	wait := make(chan error, 1)
-	go func() { wait <- cmd.Wait() }()
+	var exit int
+	go func() {
+		var err error
+		exit, err = finish.wait(cmd)
+		wait <- err
+	}()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	var ended, stoppingSince time.Time
@@ -441,12 +446,12 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 		select {
 		case err = <-wait:
 			if input != nil {
-				// Wait also joins the stdin copy goroutine.
+				// wait also joins the stdin copy goroutine.
 				result.BeforeLaunch = !input.recorded
 			}
 			done = true
 			ended = time.Now()
-			result.Exit = cmd.ProcessState.ExitCode()
+			result.Exit = exit
 			if err != nil {
 				result.Error = err.Error()
 			}

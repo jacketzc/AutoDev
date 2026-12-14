@@ -739,7 +739,7 @@ func (t *usageThread) scanRollout(in io.Reader, path string) {
 		AttachedThreadParentID string `json:"attached_thread_parent_id"`
 	}
 	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &first) != nil || first.Type != "session_meta" ||
-		json.Unmarshal(first.Payload, &meta) != nil || !strings.EqualFold(meta.ID, t.ID) || !sameTreePath(meta.Cwd, t.tree) {
+		json.Unmarshal(first.Payload, &meta) != nil || !strings.EqualFold(meta.ID, t.ID) || !usageTreeMatches(meta.Cwd, t.tree) {
 		t.Issues = append(t.Issues, "Native rollout metadata does not verify the thread and its worktree.")
 		return
 	}

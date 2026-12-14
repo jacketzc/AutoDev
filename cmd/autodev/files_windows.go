@@ -26,6 +26,47 @@ func sameTreePath(a, b string) bool {
 	return err == nil && x == y
 }
 
+// Native history may outlive a removed worker tree. Resolve only existing
+// ancestors and keep the missing names exact, including case. Never use
+// this fallback for worktree ownership or opening files.
+func historicalTree(path string) (string, error) {
+	path = filepath.FromSlash(path)
+	if strings.HasPrefix(path, `\\?\`) && len(path) > 6 && path[5] == ':' {
+		path = path[4:]
+	}
+	if !filepath.IsAbs(path) || strings.Contains(`\`+path+`\`, `\..\`) {
+		return "", os.ErrInvalid
+	}
+	path = filepath.Clean(path)
+	var tail string
+	for {
+		resolved, err := canonical(path)
+		if err == nil {
+			return filepath.Join(resolved, tail), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(path) == path {
+			return "", err
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return "", os.ErrInvalid
+		}
+		tail = filepath.Join(filepath.Base(path), tail)
+		path = filepath.Dir(path)
+	}
+}
+
+func usageTreeMatches(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, err := historicalTree(a)
+	if err != nil {
+		return false
+	}
+	y, err := historicalTree(b)
+	return err == nil && x == y
+}
+
 func configRoot() string { return appDir("APPDATA", "Roaming") }
 func dataRoot() string   { return appDir("LOCALAPPDATA", "Local") }
 func appDir(key, folder string) string {

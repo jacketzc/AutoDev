@@ -143,6 +143,11 @@ type managed struct {
 }
 
 func (managed) close() {}
+func (managed) wait(cmd *exec.Cmd) (int, error) {
+	err := cmd.Wait()
+	return cmd.ProcessState.ExitCode(), err
+}
+
 func startManaged(cmd *exec.Cmd, files []*os.File, p process) (managed, error) {
 	cmd.ExtraFiles = files
 	return managed{p.PID, make(map[process]unix.Signal)}, cmd.Start()

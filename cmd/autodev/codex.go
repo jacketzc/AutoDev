@@ -36,7 +36,7 @@ After a runtime or format fault, confirm the run is inactive and check native id
 
 Integrate incrementally and verify cross-task changes together. Run project checks and retain full logs, exit status, failures and gaps. For artifact checks, record the source commit, artifact path and digest, and test evidence. Keep the acceptance candidate stable. Record acceptance and delivery separately for the exact scope and version when explicitly authorized.`
 
-const codexProxyTools = `Use $AUTODEV_BIN tools for worktree and slot coordination. Request native approval for the exact start or resume command if Codex state is read-only. If a Worker cannot commit, inspect its changes and use agent capture RUN --commit-message MESSAGE -- PATHS with native approval for explicit files. Use authorized desktop tools for real desktop automation.`
+const codexProxyTools = `Use the executable in AUTODEV_BIN (PowerShell: & "$env:AUTODEV_BIN" tools, CMD: "%AUTODEV_BIN%" tools, POSIX: "$AUTODEV_BIN" tools) for worktree and slot coordination. Request native approval for the exact start or resume command if Codex state is read-only. If a Worker cannot commit, inspect its changes and use agent capture RUN --commit-message MESSAGE -- PATHS with native approval for explicit files. Use authorized desktop tools for real desktop automation.`
 
 func proxyInstructions(agent string) string {
 	if agent == codexAgent {
