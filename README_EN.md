@@ -4,10 +4,10 @@
 
 **Local multi-agent development with Codex and DeepSeek Harness.**
 
-![Platform: Linux amd64](https://img.shields.io/badge/platform-Linux_amd64-blue)
+![Linux amd64 / Windows x64 Preview](https://img.shields.io/badge/platform-Linux_amd64_%7C_Windows_x64_Preview-blue)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
-![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
+![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Linux_Codex_CLI-0.174.0_verified-555)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 Downloads and release notes are available on the releases page. [GitHub Release](https://github.com/jacketzc/AutoDev/releases)
@@ -27,7 +27,24 @@ Downloads and release notes are available on the releases page. [GitHub Release]
 
 ## Quick start
 
-### Requirements
+### Windows 11 x64 Preview
+
+Install Git for Windows and the native Codex CLI. Check `git --version` and `codex --version`, then sign in with `codex login`. Extract `autodev-windows-amd64.zip` and add its directory to your user `PATH`. Alternatively build from source with `go build -o autodev.exe ./cmd/autodev`. No WSL, administrator privileges or background service are required.
+
+In PowerShell or CMD, including Windows Terminal, run the following commands. Exit the Proxy before resuming.
+
+```powershell
+autodev --version
+autodev "C:\Projects\My App"
+autodev status
+autodev resume
+```
+
+The first-run wizard offers Codex only. DSH remains Linux-only. Settings live in `%APPDATA%\autodev\config.toml` and sessions in `%LOCALAPPDATA%\autodev\sessions\`. The standard npm shim resolves to the bundled executable. For other wrappers, set `executable = 'C:\Tools\codex.exe'` under `[agents.codex]` in your user configuration. Keep the Codex resources beside the installation. Use native executable commands for previews.
+
+Windows CI uses a Server runner, real Git, a simulated Codex workflow and a separate unauthenticated Codex protocol check. See [CI results](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml) for individual outcomes. Windows 11 sign-in, interactive TUI, model turns, sandbox coexistence with Job Objects and desktop acceptance remain pending. Windows ARM64 and migrating sessions between operating systems are outside this preview.
+
+### Linux requirements
 
 - Linux kernel 5.3 or newer with access to pidfd and `/proc`. The prerelease package targets Linux x86-64 (amd64).
 - Git on `PATH`. The target repository needs at least one commit and its own build and test tooling. For the default Codex backend, also put an authenticated Codex CLI on `PATH`. For DeepSeek, see the requirements below.
@@ -38,7 +55,7 @@ Downloads and release notes are available on the releases page. [GitHub Release]
 Download `autodev-linux-amd64.tar.gz` and `SHA256SUMS` for the desired version from [GitHub Releases](https://github.com/jacketzc/AutoDev/releases) into the same directory, then run the following commands.
 
 ```bash
-sha256sum -c SHA256SUMS &&
+grep autodev-linux-amd64.tar.gz SHA256SUMS | sha256sum -c - &&
   tar -xzf autodev-linux-amd64.tar.gz &&
   install -Dm755 ./autodev ~/.local/bin/autodev &&
   ~/.local/bin/autodev --version
@@ -59,7 +76,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-From the source directory, run `scripts/package-linux-amd64.sh vMAJOR.MINOR.PATCH[.REVISION]` to build the Linux amd64 archive. Use the CLI version defined in the source. [Packaging script](scripts/package-linux-amd64.sh)
+From the source directory, run `scripts/package-linux-amd64.sh v0.3.0-preview --windows` to build the Linux and Windows amd64 archives. Use the CLI version defined in the source. [Packaging script](scripts/package-linux-amd64.sh)
 
 ### Work in a project
 
@@ -80,7 +97,7 @@ The Proxy can attach another Git repository with `autodev repo add PATH` and lis
 
 ### First-run setup
 
-When you start a new session from a terminal with no user configuration, AutoDev asks for a default Agent (Codex), shared Worker and Reviewer limits (3 and 2), and optional advanced settings supported by the selected Agent. Those two limits apply across all AutoDev sessions for the current OS user. On confirmation, AutoDev saves to `~/.config/autodev/config.toml` or `$XDG_CONFIG_HOME/autodev/config.toml` when `XDG_CONFIG_HOME` is absolute, then starts the session.
+When you start a new session from a terminal with no user configuration, AutoDev asks for a default Agent (Codex), shared Worker and Reviewer limits (3 and 2), and optional advanced settings supported by the selected Agent. Those two limits apply across all AutoDev sessions for the current OS user. On Linux, AutoDev saves confirmed settings to `~/.config/autodev/config.toml` or `$XDG_CONFIG_HOME/autodev/config.toml` when `XDG_CONFIG_HOME` is absolute, then starts the session.
 
 This works from Git repositories and ordinary directories. Existing configuration is loaded as usual, including reporting invalid TOML. Non-interactive launches, resume, and management commands skip setup. If an Agent dependency is unavailable, you can choose another Agent or save and exit without creating a session. If the backend for this launch is ready, you can also keep the selected default and start this session. Use `autodev config --edit` for later edits. `--agent` selects the backend for the new session only. Resume uses the recorded backend.
 
@@ -186,7 +203,7 @@ Worker repair limits apply per logical task. After a nonzero regular limit is ex
 
 ## Configuration and permissions
 
-Defaults allow 3 concurrent Workers, 2 concurrent Reviewers, 0 native subagents per Worker (opt in with `max_subagents_per_worker`), and 2 regular review-fix rounds per task. Visual review is enabled and desktop authorization defaults to temporary. Settings load in order from built-in defaults, the user file, the project's optional `.autodev.toml`, and the file named by `AUTODEV_CONFIG_FILE`. Project and invocation settings can only tighten the per-user Worker and Reviewer concurrency limits. Configuration and session data follow XDG, with defaults at `~/.config/autodev/config.toml` and `~/.local/share/autodev/sessions/`. [Example configuration](config.example.toml)
+Defaults allow 3 concurrent Workers, 2 concurrent Reviewers, 0 native subagents per Worker (opt in with `max_subagents_per_worker`), and 2 regular review-fix rounds per task. Visual review is enabled and desktop authorization defaults to temporary. Settings load in order from built-in defaults, the user file, the project's optional `.autodev.toml`, and the file named by `AUTODEV_CONFIG_FILE`. Project and invocation settings can only tighten the per-user Worker and Reviewer concurrency limits. On Linux, configuration and session data follow XDG, with defaults at `~/.config/autodev/config.toml` and `~/.local/share/autodev/sessions/`. [Example configuration](config.example.toml)
 
 The Codex backend uses Codex's existing authentication, native sandbox, approvals, and hook trust. The Proxy can choose Worker and Reviewer models and reasoning effort. Omitted settings use Codex defaults for new runs and inherit the corresponding earlier settings on resume. If a Worker cannot commit under native permissions, the Proxy can inspect its changes and request native approval to commit explicitly listed files.
 

@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func usageTreeMatches(a, b string) bool {
+func sameTreePath(a, b string) bool {
 	if a == b {
 		return true
 	}

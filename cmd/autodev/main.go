@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -252,6 +253,9 @@ func configCommand(args []string) error {
 		editor := os.Getenv("EDITOR")
 		if editor == "" {
 			editor = "vi"
+			if runtime.GOOS == "windows" {
+				editor = "notepad.exe"
+			}
 		}
 		path := configPath()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

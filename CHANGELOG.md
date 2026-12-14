@@ -1,5 +1,10 @@
 # Changelog / 更新记录
 
+## v0.3.0-preview (unreleased / 未发布)
+
+- Added a Windows x64 Codex preview with native process and file ownership, Windows CI and a portable ZIP. DSH remains Linux-only.
+- 新增 Windows x64 原生 Codex 预览支持、进程树管理、文件锁、Windows CI 和便携 ZIP。DSH 仍仅支持 Linux。
+
 ## v0.2.1.1
 
 - 首次从终端新建会话时可配置默认 Agent、共享并发上限和受支持的高级选项。向导检查 Agent 依赖，并在用户确认后原子创建用户配置。

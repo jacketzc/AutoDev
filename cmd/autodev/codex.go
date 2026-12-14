@@ -354,7 +354,7 @@ func openProxyThread(executable, tree, session string, configArgs []string, inst
 		return "", err
 	}
 	id := started.Thread.ID
-	if !threadID.MatchString(id) || started.Thread.Cwd != tree {
+	if !threadID.MatchString(id) || !sameTreePath(started.Thread.Cwd, tree) {
 		return "", errors.New("Codex returned an unexpected thread ID or working directory")
 	}
 	if err := call(3, "thread/name/set", map[string]string{"threadId": id, "name": "AutoDev " + session}, nil); err != nil {

@@ -41,9 +41,11 @@ func agentPath(name string) (string, error) {
 			root = filepath.Join(filepath.Dir(path), "..", "@openai")
 		}
 		for _, pkg := range []string{filepath.Join("codex", "node_modules", "@openai", "codex-win32-x64"), "codex-win32-x64", "codex"} {
-			exe := filepath.Join(root, pkg, "vendor", "x86_64-pc-windows-msvc", "codex", "codex.exe")
-			if p, err := exec.LookPath(exe); err == nil {
-				return p, nil
+			for _, dir := range []string{"bin", "codex"} {
+				exe := filepath.Join(root, pkg, "vendor", "x86_64-pc-windows-msvc", dir, "codex.exe")
+				if p, err := exec.LookPath(exe); err == nil {
+					return p, nil
+				}
 			}
 		}
 	}

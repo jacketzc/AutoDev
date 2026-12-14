@@ -17,6 +17,12 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		os.Exit(0)
 	}
+	// Hosted Windows images can supply TMP as an 8.3 alias. Fixtures
+	// representing persisted session paths must use the same form as storage().
+	if dir, err := canonical(os.TempDir()); err == nil {
+		os.Setenv("TMP", dir)
+		os.Setenv("TEMP", dir)
+	}
 	os.Exit(m.Run())
 }
 func TestWindowsSetup(t *testing.T) {

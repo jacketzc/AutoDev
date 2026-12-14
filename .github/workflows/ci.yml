@@ -49,7 +49,7 @@ jobs:
         run: |
           go test -v ./... 2>&1 | Tee-Object -Variable log
           if ($LASTEXITCODE) {
-            $log | Where-Object { $_ -match 'FAIL|_test.go:[0-9]+:|panic:' } | Select-Object -First 30 | ForEach-Object { Write-Host "::error::$_" }
+            $log | Where-Object { $_ -match '--- FAIL:|_test.go:[0-9]+:|panic:' } | Select-Object -First 30 | ForEach-Object { Write-Host "::error::$_" }
             exit 1
           }
       - name: Native CLI and simulated Codex workflow

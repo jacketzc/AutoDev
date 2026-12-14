@@ -50,7 +50,7 @@ func syncParent(dir string) error {
 	return parent.Sync()
 }
 
-func usageTreeMatches(a, b string) bool { return a == b }
+func sameTreePath(a, b string) bool { return a == b }
 
 var replaceFile = os.Rename
 

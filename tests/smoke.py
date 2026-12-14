@@ -211,8 +211,14 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         duplicate=invoke("agent","resume",incomplete,"--prompt","duplicate",session=third,ok=False)
         assert "resource_busy" in duplicate
     finally:
+        # The recovery case below needs a launched Worker, not a pre-launch stop.
+        receipt = sessions/third/"runs"/retry/"worker-started"
+        deadline = time.monotonic() + 10
+        while not receipt.exists() and time.monotonic() < deadline:
+            time.sleep(.05)
         cli("agent","stop",retry,session=third)
         stopped=wait(third,retry)
+    assert receipt.exists(), stopped
     assert stopped["Result"]["Stopped"] and stopped["Round"]==0
     assert stopped["Resume"]==missing["Recovery"]["NativeID"]
     assert stopped["Model"]=="fixture-model" and stopped["Effort"]=="high"
