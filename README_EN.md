@@ -130,7 +130,7 @@ The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker
 #### Unattended DSH development
 
 1. Run `autodev --agent deepseek` in the project directory.
-2. In the DSH TUI, enter `/permission danger-full-access` or use Shift+Tab to select full access.
+2. In the DSH TUI, enter `/permission danger-full-access`. Once in the chat view, you can also use Shift+Tab to cycle from default through plan mode to full access.
 3. Provide the task brief, scope and verification requirements. The Proxy can choose task IDs, start Workers and independent Reviewers, manage repairs, capture changes, integrate and run previews without preregistering tasks or requesting approval for each step.
 
 **Use full access only in trusted environments.** The native Proxy shell can read and write outside the workspace. Previews run on the host. DSH may retain full access on resume. Check with `/permission status` and switch back to `/permission workspace-write` to restore the default per-operation approvals.

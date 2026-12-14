@@ -130,7 +130,7 @@ DSH Proxy 通过 `autodev_managed` 和原生审批协调开发。Worker 和 Revi
 #### DSH 无人值守开发
 
 1. 在项目目录运行 `autodev --agent deepseek`。
-2. 在 DSH TUI 输入 `/permission danger-full-access`，或用 Shift+Tab 切到「完全权限」。
+2. 在 DSH TUI 输入 `/permission danger-full-access`。如果已经进入聊天界面，也可以用 Shift+Tab 从默认模式经计划模式切到「完全权限」。
 3. 提交任务书，说明工作范围和验证要求。Proxy 可以自主拆分任务、创建 Worker 和独立 Reviewer、返工、捕获、集成和运行预览，无需预登记任务或逐次点击批准。
 
 **完全权限只适用于可信环境。** Proxy 的原生 Shell 可以在工作区外读写，预览命令会在宿主机执行。恢复会话时 DSH 可能保留完全权限，使用 `/permission status` 检查。输入 `/permission workspace-write` 可恢复默认逐次审批。

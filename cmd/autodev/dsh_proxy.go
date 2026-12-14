@@ -107,8 +107,8 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 		return nil, err
 	}
 	route = route.normalized()
-	tuiConfig := map[string]any{"backend": "dsh", "provider": route.Provider, "model": route.Model, "effort": "low", "fullscreen": false,
-		"modes": []map[string]any{{"id": "default", "plan": false, "sandbox": "workspace-write", "approval": "ask"}}}
+	// Leave modes unset so Shift+Tab follows the native default/plan/full cycle.
+	tuiConfig := map[string]any{"backend": "dsh", "provider": route.Provider, "model": route.Model, "effort": "low", "fullscreen": false}
 	if expectedID != "" {
 		tuiConfig["sessionId"] = expectedID
 	}
