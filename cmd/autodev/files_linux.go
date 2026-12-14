@@ -1,10 +1,11 @@
 package main
 
 import (
-	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 func lock(path string, wait bool) (*os.File, error) {
@@ -32,6 +33,9 @@ func lock(path string, wait bool) (*os.File, error) {
 	}
 	return f, nil
 }
+
+func configRoot() string { return xdg("XDG_CONFIG_HOME", ".config") }
+func dataRoot() string   { return xdg("XDG_DATA_HOME", ".local/share") }
 
 func xdg(key, fallback string) string {
 	if dir := os.Getenv(key); filepath.IsAbs(dir) {

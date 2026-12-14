@@ -57,6 +57,7 @@ func created(h windows.Handle) (uint64, error) {
 	err := windows.GetProcessTimes(h, &start, &end, &kernel, &user)
 	return uint64(start.HighDateTime)<<32 | uint64(start.LowDateTime), err
 }
+
 func identity(pid int) (process, error) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
@@ -93,6 +94,7 @@ func (p process) verified(access uint32) (windows.Handle, error) {
 	}
 	return 0, os.ErrProcessDone
 }
+
 func (p process) alive() bool {
 	h, err := p.verified(0)
 	if err != nil {
@@ -101,6 +103,7 @@ func (p process) alive() bool {
 	windows.CloseHandle(h)
 	return true
 }
+
 func (p process) interrupt() error {
 	h, err := p.verified(windows.PROCESS_TERMINATE)
 	if err != nil {
@@ -109,6 +112,7 @@ func (p process) interrupt() error {
 	defer windows.CloseHandle(h)
 	return windows.TerminateProcess(h, 1)
 }
+
 func interruptChild(cmd *exec.Cmd)  { cmd.Process.Kill() }
 func (p process) wake() error       { return nil } // Runner polls stop.json every 250 ms.
 func notifyRunner(c chan os.Signal) { signal.Notify(c, os.Interrupt) }
@@ -134,6 +138,7 @@ func startLeased(cmd *exec.Cmd, files []*os.File, runner bool) error {
 	cmd.SysProcAttr = attr
 	return cmd.Start()
 }
+
 func runnerFiles(arg string) ([]*os.File, error) {
 	var files []*os.File
 	for _, value := range strings.Split(arg, ",") {

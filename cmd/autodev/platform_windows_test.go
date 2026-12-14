@@ -25,6 +25,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(m.Run())
 }
+
 func TestWindowsSetup(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("APPDATA", root)
@@ -88,6 +89,7 @@ func TestWindowsLease(t *testing.T) {
 	}
 	f.Close()
 }
+
 func TestLeaseChild(t *testing.T) {
 	if len(os.Args) == 2 && os.Args[1] == "-test.run=^TestLeaseChild$" {
 		time.Sleep(time.Minute)
@@ -170,8 +172,82 @@ func TestOfficialCodex(t *testing.T) {
 			t.Log(string(out))
 		}
 	}
+	// Exercise the native CLI inside the runner job without starting a model turn.
+	cmd := exec.Command(exe, "exec", "--help")
+	job, err := startManaged(cmd, nil, process{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	id, err := openProxyThread(exe, t.TempDir(), newID(), nil, "No model turn.")
 	if err != nil || !threadID.MatchString(id) {
 		t.Fatal("app-server thread", id, err)
+	}
+}
+
+func TestWindowsBusyState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := atomicFile(path, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := atomicFile(path, []byte("new")); err == nil {
+		t.Fatal("overwrote a file lacking delete sharing")
+	}
+	reader.Close()
+	if b, err := os.ReadFile(path); err != nil || string(b) != "old" {
+		t.Fatal("lost previous state", err)
+	}
+	if err := atomicFile(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWindowsJunction(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "中文 & git")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dshTestGit(t, target, "init", "-q")
+	dshTestGit(t, target, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "base")
+	alias := filepath.Join(root, "junction")
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET -ErrorAction Stop")
+	cmd.Env = append(os.Environ(), "LINK_PATH="+alias, "LINK_TARGET="+target)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	p, err := projectAt(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Path != target || p.Common != filepath.Join(target, ".git") {
+		t.Fatalf("duplicate identity: %+v", p)
+	}
+	if err := verifyTree(p, alias); err == nil {
+		t.Fatal("accepted a redirected managed tree")
+	}
+	if f, err := openUsageRoot(alias); err == nil {
+		f.Close()
+		t.Fatal("followed a junction in usage discovery")
+	}
+	if temp := os.Getenv("RUNNER_TEMP"); temp != "" && !strings.EqualFold(filepath.VolumeName(temp), filepath.VolumeName(root)) {
+		dir, err := os.MkdirTemp(temp, "autodev-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(dir)
+		tree := filepath.Join(dir, "integration")
+		if err := addTree(p, newID(), p.Path, tree, "integration", p.Base); err != nil {
+			t.Fatal(err)
+		}
+		dshTestGit(t, p.Path, "worktree", "remove", tree)
 	}
 }

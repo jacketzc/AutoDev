@@ -8,9 +8,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
-
 	"time"
 )
 
@@ -24,6 +24,11 @@ func treeLock(tree string) (*os.File, error) {
 	root, err := runtimeDir()
 	if err != nil {
 		return nil, err
+	}
+	// Two spellings of a new task can race before its directory exists.
+	// Coalesce lock names only. Ownership checks still use exact canonical paths.
+	if runtime.GOOS == "windows" {
+		tree = strings.ToUpper(tree)
 	}
 	return lock(filepath.Join(root, "tree-"+hashKey(tree)), false)
 }
@@ -463,7 +468,6 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 			if finish.drain(since) && done {
 				break
 			}
-
 		}
 	}
 	return nil
@@ -474,7 +478,7 @@ func successfulTurn(result Result) bool {
 }
 
 func resolveCommand(tree, command string) (string, error) {
-	if (strings.ContainsRune(command, '/') || strings.ContainsRune(command, filepath.Separator)) && !filepath.IsAbs(command) {
+	if filepath.Base(command) != command && !filepath.IsAbs(command) {
 		command = filepath.Join(tree, command)
 	}
 	return exec.LookPath(command)

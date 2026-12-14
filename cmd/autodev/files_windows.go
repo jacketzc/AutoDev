@@ -25,21 +25,23 @@ func sameTreePath(a, b string) bool {
 	y, err := canonical(b)
 	return err == nil && x == y
 }
-func xdg(key, _ string) string {
-	if key == "XDG_CONFIG_HOME" {
-		root, _ := os.UserConfigDir()
-		return filepath.Join(root, "autodev")
+
+func configRoot() string { return appDir("APPDATA", "Roaming") }
+func dataRoot() string   { return appDir("LOCALAPPDATA", "Local") }
+func appDir(key, folder string) string {
+	root := os.Getenv(key)
+	if !filepath.IsAbs(root) {
+		home, _ := os.UserHomeDir()
+		root = filepath.Join(home, "AppData", folder)
 	}
-	root, _ := os.UserCacheDir()
 	return filepath.Join(root, "autodev")
 }
 
 func runtimeDir() (string, error) {
-	root, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
+	dir := filepath.Join(dataRoot(), "runtime")
+	if !filepath.IsAbs(dir) {
+		return "", os.ErrInvalid
 	}
-	dir := filepath.Join(root, "autodev", "runtime")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -104,6 +106,7 @@ func move(temp, path string, flags uint32) error {
 		time.Sleep(15 * time.Millisecond)
 	}
 }
+
 func renameNewConfig(temp, path string) error { return move(temp, path, 0) }
 func replaceFile(temp, path string) error     { return move(temp, path, windows.MOVEFILE_REPLACE_EXISTING) }
 func syncParent(string) error                 { return nil } // MoveFileEx uses write-through.

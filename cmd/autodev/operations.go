@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -416,7 +417,7 @@ func cleanWorker(dir string, s Session, tree, task string, notes []Note, apply, 
 		// Git's forced worktree removal also deletes nested untracked repositories.
 		// They can contain user history even when they were only read as references.
 		if err := filepath.WalkDir(tree, func(path string, entry os.DirEntry, err error) error {
-			if err != nil || !strings.EqualFold(entry.Name(), ".git") {
+			if err != nil || entry.Name() != ".git" && !(runtime.GOOS == "windows" && strings.EqualFold(entry.Name(), ".git")) {
 				return err
 			}
 			if filepath.Dir(path) != tree {

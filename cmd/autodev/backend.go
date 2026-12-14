@@ -45,7 +45,7 @@ func lookupAgentExecutable(agent string, c Config) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown agent %q (choose codex or deepseek)", agent)
 	}
-	if name == "" || (!filepath.IsAbs(name) && (strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') || filepath.VolumeName(name) != "")) {
+	if name == "" || (!filepath.IsAbs(name) && filepath.Base(name) != name) {
 		return "", fmt.Errorf("%s executable must be a program name or absolute path", agent)
 	}
 	path, err := agentPath(name)

@@ -173,7 +173,7 @@ func (p setupPrompt) configure(project, explicit, selected string) (Config, bool
 	start := true
 	agents := []string{codexAgent, dshAgent}
 	choices := []string{"OpenAI Codex", "DeepSeek Harness"}
-	if runtime.GOOS == "windows" {
+	if !supportsDSH {
 		agents = agents[:1]
 		choices = choices[:1]
 	}

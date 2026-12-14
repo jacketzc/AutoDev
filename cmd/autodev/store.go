@@ -118,9 +118,9 @@ type Result struct {
 	Finished                time.Time
 }
 
-func configPath() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "config.toml") }
+func configPath() string { return filepath.Join(configRoot(), "config.toml") }
 func storage() string {
-	path := filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "sessions")
+	path := filepath.Join(dataRoot(), "sessions")
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
 	}
@@ -204,6 +204,7 @@ func newID() string {
 	}
 	return hex.EncodeToString(id[:])
 }
+
 func hashKey(value string) string {
 	hash := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(hash[:16])
@@ -243,6 +244,7 @@ func publishFile(path string, data []byte, publish func(string, string) error) e
 	}
 	return syncParent(dir)
 }
+
 func writeJSON(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -344,6 +346,7 @@ func canonical(path string) (string, error) {
 	}
 	return filepath.EvalSymlinks(path)
 }
+
 func integration(dir string) string      { return filepath.Join(dir, "integration") }
 func workerTree(dir, task string) string { return filepath.Join(dir, "trees", task) }
 func runDir(dir, id string) string       { return filepath.Join(dir, "runs", id) }

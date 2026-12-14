@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-
 	"os"
 	"os/exec"
 	"os/signal"
@@ -127,10 +126,10 @@ func runnerFiles(arg string) ([]*os.File, error) {
 	for i := 0; i < nfiles; i++ {
 		f := os.NewFile(uintptr(3+i), "lease")
 		files = append(files, f)
-
 	}
 	return files, nil
 }
+
 func checkRunner(p process) error {
 	if info, err := proc(p.PID); err != nil || info.Session != p.PID {
 		return errors.New("runner lacks its own process session")
@@ -148,6 +147,7 @@ func startManaged(cmd *exec.Cmd, files []*os.File, p process) (managed, error) {
 	cmd.ExtraFiles = files
 	return managed{p.PID, make(map[process]unix.Signal)}, cmd.Start()
 }
+
 func (m managed) drain(since time.Time) bool {
 	live := members(m.pid)
 	sig := unix.SIGINT
@@ -172,6 +172,7 @@ func startLeased(cmd *exec.Cmd, files []*os.File, runner bool) error {
 	}
 	return cmd.Start()
 }
+
 func (p process) wake() error       { return p.send(unix.SIGUSR1) }
 func (p process) interrupt() error  { return p.send(unix.SIGINT) }
 func interruptChild(cmd *exec.Cmd)  { cmd.Process.Signal(unix.SIGINT) }
@@ -180,6 +181,7 @@ func terminal(f *os.File) bool {
 	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
 	return err == nil
 }
+
 func dshProxyPrivateDir(path string) error {
 	if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
 		return err
