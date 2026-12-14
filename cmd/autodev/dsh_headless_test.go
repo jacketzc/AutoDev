@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -139,44 +141,6 @@ func TestDSHReview(t *testing.T) {
 			}
 		})
 	}
-}
-
-func dshTestWrite(t *testing.T, path, data string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func dshTestGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	out, err := git(dir, args...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
-func dshTestWorktree(t *testing.T) (root, dir, tree, common, credentials string) {
-	t.Helper()
-	root = t.TempDir()
-	dir = filepath.Join(root, "session")
-	repo := filepath.Join(root, "repository")
-	for _, path := range []string{dir, repo} {
-		if err := os.Mkdir(path, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	dshTestGit(t, repo, "init", "-q")
-	dshTestWrite(t, filepath.Join(repo, "hello.txt"), "test baseline\n")
-	dshTestGit(t, repo, "add", "hello.txt")
-	dshTestGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
-	tree = filepath.Join(dir, "tree")
-	dshTestGit(t, repo, "worktree", "add", "--detach", tree)
-	common = filepath.Join(repo, ".git")
-	credentials = filepath.Join(root, "synthetic 'credentials': .yml")
-	dshTestWrite(t, credentials, "# SYNTHETIC-STORE-CANARY\n")
-	return
 }
 
 func TestDSHHeadlessCommand(t *testing.T) {

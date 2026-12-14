@@ -1,5 +1,10 @@
 # Changelog / 更新记录
 
+## v0.3.0-preview (unreleased / 未发布)
+
+- Added a Windows x64 Codex preview with native process and file ownership, Windows CI and a portable ZIP. DSH remains Linux-only.
+- 新增 Windows x64 原生 Codex 预览支持、进程树管理、文件锁、Windows CI 和便携 ZIP。DSH 仍仅支持 Linux。
+
 ## v0.2.1.2
 
 - DSH 后端可选择模型提供方路由：`[agents.deepseek]` 新增 `provider`、`model`、`base_url`，Proxy 与 Headless 均按同一路由启动。设置 `provider = "deepseek-official"` 与 `base_url` 后走 Messages 兼容端点（如公司网关），不再要求订阅账号登录；默认仍为 `deepseek-account`。

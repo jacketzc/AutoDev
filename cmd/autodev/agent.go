@@ -414,7 +414,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 	inferred := operation == "resume"
 	switch r.Role {
 	case "worker":
-		if !identifier.MatchString(r.Task) || r.Task == "integration" {
+		if !identifier.MatchString(r.Task) || !filepath.IsLocal(r.Task) || r.Task == "integration" {
 			return errors.New("provide a logical --task ID")
 		}
 		if o.from != "" || o.head != "" {
@@ -846,7 +846,7 @@ func captureWorker(dir string, s Session, args []string) error {
 		}
 		for _, name := range paths {
 			clean := filepath.Clean(name)
-			if filepath.IsAbs(name) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			if !filepath.IsLocal(name) || clean == "." {
 				return fmt.Errorf("provide a path inside the worker worktree: %q", name)
 			}
 		}

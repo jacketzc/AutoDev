@@ -11,19 +11,29 @@ import sys
 import tempfile
 import time
 
+windows = os.name == "nt"
 binary = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
-    root = Path(temp)
-    repo = root / "repo"
+    root = Path(temp).resolve()
+    repo = root / ("中文 Repo & Project" if windows else "repo")
     repo.mkdir()
     bin_dir = root / "bin"
     bin_dir.mkdir()
-    shutil.copy2(Path(__file__).with_name("fake-codex.py"), bin_dir / "codex")
+    if windows:
+        subprocess.run(["go", "build", "-o", bin_dir / "codex.exe",
+                        Path(__file__).with_name("fake_windows.go")], check=True)
+    else:
+        shutil.copy2(Path(__file__).with_name("fake-codex.py"), bin_dir / "codex")
     trace = root / "proxy-trace"
-    env = dict(os.environ, PATH=str(bin_dir)+":"+os.environ["PATH"],
+    env = dict(os.environ, PATH=str(bin_dir)+os.pathsep+os.environ["PATH"],
                XDG_DATA_HOME=str(root/"data"), XDG_CONFIG_HOME=str(root/"config"),
                AUTODEV_TEST_TRACE=str(trace), GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
                GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+    if windows:
+        env.update(LOCALAPPDATA=env["XDG_DATA_HOME"], APPDATA=env["XDG_CONFIG_HOME"],
+                   AUTODEV_TEST_PYTHON=sys.executable,
+                   AUTODEV_TEST_SCRIPT=str(Path(__file__).with_name("fake-codex.py").resolve()),
+                   PYTHONUTF8="1")
     for key in ["AUTODEV_SESSION","AUTODEV_ROLE","AUTODEV_CONFIG_FILE"]:
         env.pop(key,None)
     sessions = root/"data/autodev/sessions"
@@ -71,6 +81,8 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     (repo/"untracked").write_text("user asset\n")
     first=new(repo/"nested")
     second=new()
+    if windows:
+        assert first in invoke("status", cwd=repo.with_name(repo.name.swapcase()))
     assert first!=second
     assert set(trace.read_text().splitlines())=={json.loads((sessions/id/"state.json").read_text())["Proxy"] for id in (first,second)}
     tree=sessions/first/"integration"
@@ -89,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
                                  env=dict(env, AUTODEV_TEST_PROXY_EXIT_CODE=str(child_exit)),
                                  capture_output=True, timeout=25)
         assert resumed.returncode == status, resumed
-        assert resumed.stdout == native_output, resumed.stdout
+        assert resumed.stdout.replace(b"\r\n", b"\n") == native_output, resumed.stdout
         assert resumed.stderr == resume_hint + error, resumed.stderr
         assert trace.read_text().splitlines()[-1] == thread
 
@@ -171,10 +183,10 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             for changed_request in ("new defect work","MISSING_TERMINAL"):
                 assert "runtime recovery keeps" in invoke("agent",*operation,"--prompt",changed_request,
                                                           session=third,ok=False)
-    broken=root/"missing-interpreter"
+    broken=root/("broken.exe" if windows else "missing-interpreter")
     broken.write_text("#!/no-such-autodev-interpreter\n")
     broken.chmod(0o700)
-    config.write_text(f'[agents.codex]\nexecutable = "{broken}"\n')
+    config.write_text(f'[agents.codex]\nexecutable = "{broken.as_posix()}"\n')
     try:
         failed_retry=cli("agent","resume",incomplete,"--prompt",original_request,session=third)["id"]
         assert wait(third,failed_retry)["Result"]["BeforeLaunch"]
@@ -199,8 +211,14 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         duplicate=invoke("agent","resume",incomplete,"--prompt","duplicate",session=third,ok=False)
         assert "resource_busy" in duplicate
     finally:
+        # The recovery case below needs a launched Worker, not a pre-launch stop.
+        receipt = sessions/third/"runs"/retry/"worker-started"
+        deadline = time.monotonic() + 10
+        while not receipt.exists() and time.monotonic() < deadline:
+            time.sleep(.05)
         cli("agent","stop",retry,session=third)
         stopped=wait(third,retry)
+    assert receipt.exists(), stopped
     assert stopped["Result"]["Stopped"] and stopped["Round"]==0
     assert stopped["Resume"]==missing["Recovery"]["NativeID"]
     assert stopped["Model"]=="fixture-model" and stopped["Effort"]=="high"
@@ -302,7 +320,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
 
     # LookPath succeeds, but the Runner cannot start the native executable.
     overlay=root/"worker-launch.toml"
-    config.write_text(f'[agents.codex]\nexecutable = "{broken}"\n')
+    config.write_text(f'[agents.codex]\nexecutable = "{broken.as_posix()}"\n')
     try:
         failed=cli("agent","start","worker","--task","limited","--remedy","authorized approach",
                    "--prompt","launch failure",session=third)["id"]
@@ -438,7 +456,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert all(state["ID"] not in {bad,same_head,challenged} for state in summaries)
     assert cli("agent","result",bad,session=first)["execution"]["Result"]["Review"]["Findings"]
     assert bad in {state["ID"] for state in cli("status",first)["executions"]}
-    preview=cli("preview","start","--source","--","sleep","18",session=first)["id"]
+    preview=cli("preview","start","--source","--",sys.executable,"-c","import time; time.sleep(18)",session=first)["id"]
     assert "resource_busy" in invoke("git","integrate","--from",fixed,"--review",good,session=first,ok=False)
     cli("preview","stop",preview,session=first)
     assert preview_wait(first,preview)["Result"]["Stopped"]
@@ -448,7 +466,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert wait(first,dependent)["Base"]==integrated
     independent=start(second,"other","UNCHANGED_BRANCH")
     assert wait(second,independent)["Base"]==git("rev-parse","HEAD")
-    preview=cli("preview","start","--artifact","--","sh","-c","printf ready; sleep 18",session=first)["id"]
+    preview=cli("preview","start","--artifact","--",sys.executable,"-c","import time; print('ready', flush=True); time.sleep(18)",session=first)["id"]
     cli("git","integrate","--from",dependent,"--reason","fixture verified",session=first)
     assert cli("preview","status",preview,session=first)["execution"]["Head"]==integrated
     (tree/"preview-draft").write_text("untracked preflight failure")
@@ -456,7 +474,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert "uncommitted" in error
     assert cli("preview","status",preview,session=first)["execution"]["Status"]=="running"
     (tree/"preview-draft").unlink()
-    bad_candidate=cli("preview","start","--artifact","--","sh","-c","exit 42",session=first)["id"]
+    bad_candidate=cli("preview","start","--artifact","--",sys.executable,"-c","raise SystemExit(42)",session=first)["id"]
     assert preview_wait(first,bad_candidate)["Result"]["Exit"]==42
     assert cli("preview","status",preview,session=first)["execution"]["Status"]=="running"
     cli("preview","stop",preview,session=first)
@@ -499,7 +517,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     git("worktree","unlock",str(draft))
     state=(sessions/cleanup/"state.json").read_bytes()
     assert {entry["Task"] for entry in cli("forceclean",session=cleanup) if entry["Outcome"]=="removed"}=={"active","unfinished"}
-    assert not draft.exists() and str(draft) not in git("worktree","list","--porcelain")
+    assert not draft.exists() and draft.as_posix() not in git("worktree","list","--porcelain")
     assert git("rev-parse",branch)==finished["Result"]["Head"]
     assert (sessions/cleanup/"state.json").read_bytes()==state
     assert wait(cleanup,unfinished)==finished
@@ -660,8 +678,8 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert observed["Tree"] == str(checkout) and observed["Result"]["Review"]["Verdict"] == "PASS"
     assert any(n["Text"] == "Inferred task repository" and n["Commit"] == combined and n["Repo"] == repo_id
                for n in cli("status", first)["notes"])
-    candidate = cli("preview", "start", "--repo", repo_id, "--", "sh", "-c",
-                    "test -f attached.txt", session=first)
+    candidate = cli("preview", "start", "--repo", repo_id, "--", sys.executable, "-c",
+                    "from pathlib import Path; assert Path('attached.txt').is_file()", session=first)
     assert candidate["commit"] == combined and preview_wait(first, candidate["id"])["Result"]["Exit"] == 0
     restarted = cli("preview", "restart", candidate["id"], session=first)
     assert preview_wait(first, restarted["id"])["Tree"] == str(checkout)
@@ -759,7 +777,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     unreadable = parent/"unreadable"
     unreadable.mkdir(mode=0o000)
     try:
-        if os.geteuid() != 0:
+        if not windows and os.geteuid() != 0:
             assert "permission denied" in invoke(str(unreadable), cwd=parent, ok=False).lower()
     finally:
         unreadable.chmod(0o700)
@@ -794,7 +812,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     env["AUTODEV_TEST_START_DIR"] = "absent"
     invoke("resume", first, cwd=moved)
     env.pop("AUTODEV_TEST_START_DIR")
-    assert git("rev-parse","--show-toplevel",cwd=tree)==str(tree)
+    assert git("rev-parse","--show-toplevel",cwd=tree)==tree.as_posix()
     assert any(entry["ID"] == repo_id and entry["Head"] == combined
                for entry in cli("repo", "list", cwd=moved, session=first))
     assert (other/"README").read_text() == "second repository draft\n"

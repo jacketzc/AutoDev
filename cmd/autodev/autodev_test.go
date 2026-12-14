@@ -8,12 +8,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestConfigLayering(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
 	root := t.TempDir()
 	write := func(path, contents string) {
 		t.Helper()
@@ -119,7 +118,7 @@ func TestStaleIdentity(t *testing.T) {
 		t.Fatalf("identity %+v: %v", p, err)
 	}
 	p.Start++
-	if p.alive() || !errors.Is(p.send(unix.Signal(0)), os.ErrProcessDone) {
+	if p.alive() || !errors.Is(p.interrupt(), os.ErrProcessDone) {
 		t.Fatal("stale identity considered live")
 	}
 }
@@ -192,6 +191,7 @@ func TestRoleParameters(t *testing.T) {
 
 func TestAgentSettingsTrustAndPrecedence(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
 	write := func(path, content string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -279,6 +279,7 @@ func TestCanonicalSessionStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_DATA_HOME", link)
+	t.Setenv("LOCALAPPDATA", link)
 	if err := os.MkdirAll(storage(), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -334,6 +335,7 @@ func TestRecoverDurableDSHBinding(t *testing.T) {
 // validation, so a gateway deployment cannot silently fall back to the
 // subscription account provider.
 func TestDSHGatewayRouteConfig(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Dir(configPath()), 0700); err != nil {

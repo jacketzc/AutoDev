@@ -283,7 +283,7 @@ func ensureRepoTree(dir string, s Session, id, source string) error {
 			if !slices.Contains(fields, "branch refs/heads/"+branch) {
 				continue
 			}
-			if fields[0] != "worktree "+tree {
+			if fields[0] != "worktree "+filepath.ToSlash(tree) {
 				return errors.New("managed integration branch is checked out in a different worktree")
 			}
 			// Git may have registered the exact path before an interruption.

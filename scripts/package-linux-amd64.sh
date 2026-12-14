@@ -3,8 +3,9 @@ set -euo pipefail
 
 version=${1:-}
 number='(0|[1-9][0-9]*)'
-if [[ $# -ne 1 || ! "$version" =~ ^v$number\.$number\.$number(\.$number)?$ ]]; then
-  echo "Usage: $0 vMAJOR.MINOR.PATCH[.REVISION]" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $2 != --windows ) ||
+      ! "$version" =~ ^v$number\.$number\.$number(\.$number)?(-preview)?$ ]]; then
+  echo "Usage: $0 vMAJOR.MINOR.PATCH[.REVISION][-preview] [--windows]" >&2
   exit 2
 fi
 
@@ -73,5 +74,19 @@ archive=autodev-linux-amd64.tar.gz
   tar -xOzf "$archive" "$notices" | cmp - "$notices"
   sha256sum "$archive" > SHA256SUMS
 )
+if [[ ${2:-} == --windows ]]; then
+  windows=autodev-windows-amd64.zip
+  GOOS=windows go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$stage/autodev.exe" ./cmd/autodev
+  cp -- README.md README_EN.md "$stage/"
+  (
+    cd -- "$stage"
+    touch -d '2000-01-01 UTC' autodev.exe LICENSE "$notices" README*.md
+    TZ=UTC zip -X -q -9 "$windows" autodev.exe LICENSE "$notices" README.md README_EN.md
+    unzip -tq "$windows"
+    sha256sum "$windows" >> SHA256SUMS
+  )
+  mv -- "$stage/$windows" dist/
+  printf '%s\n' "dist/$windows"
+fi
 mv -- "$stage/$archive" "$stage/SHA256SUMS" dist/
 printf '%s\n' "dist/$archive" dist/SHA256SUMS

@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type dshBinding struct {
@@ -105,7 +103,7 @@ func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions 
 		err = writeJSON(filepath.Join(dir, "proxy.json"), control)
 	}
 	if err != nil {
-		_ = cmd.Process.Signal(unix.SIGINT)
+		interruptChild(cmd)
 		_ = cmd.Wait()
 		return err
 	}
@@ -168,6 +166,9 @@ func protectDSHState(paths ...string) error {
 }
 
 func dispatchDSH(args []string) error {
+	if !supportsDSH {
+		return errDSHUnsupported
+	}
 	const denied = "DeepSeek managed invocation requires a current, one-time native Proxy admission"
 	if len(args) < 4 || !threadID.MatchString(args[2]) {
 		return errors.New(denied)

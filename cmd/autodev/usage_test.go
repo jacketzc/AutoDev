@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func usageTestReport(t *testing.T, dir string, s Session) usageReport {
@@ -304,7 +302,7 @@ func TestUsageRunFiles(t *testing.T) {
 				}
 			}
 			if tc.fifo {
-				if err := unix.Mkfifo(filepath.Join(dir, "stdout"), 0600); err != nil {
+				if err := makeFIFO(t, filepath.Join(dir, "stdout"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -398,6 +396,7 @@ func TestUsageCLISelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			data := t.TempDir()
 			t.Setenv("XDG_DATA_HOME", data)
+			t.Setenv("LOCALAPPDATA", data)
 			t.Setenv("CODEX_HOME", t.TempDir())
 			t.Setenv("AUTODEV_ROLE", "")
 			t.Setenv("AUTODEV_SESSION", "")
@@ -423,7 +422,7 @@ func TestUsageCLISelection(t *testing.T) {
 				case "":
 					continue
 				case "fifo":
-					if err := unix.Mkfifo(path, 0600); err != nil {
+					if err := makeFIFO(t, path, 0600); err != nil {
 						t.Fatal(err)
 					}
 					continue

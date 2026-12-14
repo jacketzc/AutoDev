@@ -15,10 +15,9 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"golang.org/x/sys/unix"
 )
 
-const version = "0.2.1.2"
+const version = "0.3.0-preview"
 
 const (
 	codexAgent = "codex"
@@ -122,17 +121,9 @@ type Result struct {
 	Finished                time.Time
 }
 
-func xdg(key, fallback string) string {
-	if dir := os.Getenv(key); filepath.IsAbs(dir) {
-		return filepath.Join(dir, "autodev")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, fallback, "autodev")
-}
-
-func configPath() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "config.toml") }
+func configPath() string { return filepath.Join(configRoot(), "config.toml") }
 func storage() string {
-	path := filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "sessions")
+	path := filepath.Join(dataRoot(), "sessions")
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
 	}
@@ -218,6 +209,7 @@ func newID() string {
 	}
 	return hex.EncodeToString(id[:])
 }
+
 func hashKey(value string) string {
 	hash := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(hash[:16])
@@ -232,7 +224,7 @@ func readJSON(path string, into any) error {
 }
 
 func atomicFile(path string, data []byte) error {
-	return publishFile(path, data, os.Rename)
+	return publishFile(path, data, replaceFile)
 }
 
 func publishFile(path string, data []byte, publish func(string, string) error) error {
@@ -255,12 +247,7 @@ func publishFile(path string, data []byte, publish func(string, string) error) e
 	if err := publish(f.Name(), path); err != nil {
 		return err
 	}
-	parent, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
+	return syncParent(dir)
 }
 
 func writeJSON(path string, value any) error {
@@ -332,32 +319,6 @@ func saveSession(dir string, s Session) error {
 
 var errBusy = errors.New("resource_busy")
 
-func lock(path string, wait bool) (*os.File, error) {
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	mode := unix.LOCK_EX
-	if !wait {
-		mode |= unix.LOCK_NB
-	}
-	for {
-		err = unix.Flock(fd, mode)
-		if err != unix.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		f.Close()
-		if err == unix.EWOULDBLOCK {
-			return nil, errBusy
-		}
-		return nil, err
-	}
-	return f, nil
-}
-
 func withState(dir string, update func() error) error {
 	f, err := lock(filepath.Join(dir, "state.lock"), true)
 	if err != nil {
@@ -390,6 +351,7 @@ func canonical(path string) (string, error) {
 	}
 	return filepath.EvalSymlinks(path)
 }
+
 func integration(dir string) string      { return filepath.Join(dir, "integration") }
 func workerTree(dir, task string) string { return filepath.Join(dir, "trees", task) }
 func runDir(dir, id string) string       { return filepath.Join(dir, "runs", id) }

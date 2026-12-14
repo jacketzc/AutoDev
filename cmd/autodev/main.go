@@ -7,11 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const usage = `AutoDev v` + version + `
@@ -107,6 +106,9 @@ func dispatch(args []string) error {
 		if err := f.Parse(args); err != nil {
 			return err
 		}
+		if *agent == dshAgent && !supportsDSH {
+			return errDSHUnsupported
+		}
 		if !validAgent(*agent) {
 			return fmt.Errorf("unknown agent %q (choose codex or deepseek)", *agent)
 		}
@@ -133,11 +135,7 @@ func dispatch(args []string) error {
 		if len(args) != 4 {
 			return errors.New("invalid runner arguments")
 		}
-		n, err := strconv.Atoi(args[3])
-		if err != nil {
-			return err
-		}
-		return runProcess(args[1], args[2], n)
+		return runProcess(args[1], args[2], args[3])
 	case "resume":
 		recoverMode, rest := presence(args[1:], "--recover")
 		dir, s, err := chooseSession(rest, true)
@@ -255,6 +253,9 @@ func configCommand(args []string) error {
 		editor := os.Getenv("EDITOR")
 		if editor == "" {
 			editor = "vi"
+			if runtime.GOOS == "windows" {
+				editor = "notepad.exe"
+			}
 		}
 		path := configPath()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -555,8 +556,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	cmd.Dir = tree
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = roleEnv("proxy", dir, bin)
-	cmd.ExtraFiles = []*os.File{lease}
-	if err := cmd.Start(); err != nil {
+	if err := startLeased(cmd, []*os.File{lease}, false); err != nil {
 		return err
 	}
 	control.Child, err = identity(cmd.Process.Pid)
@@ -564,7 +564,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 		err = writeJSON(controlPath, control)
 	}
 	if err != nil {
-		cmd.Process.Signal(unix.SIGINT)
+		interruptChild(cmd)
 	}
 	waitErr := cmd.Wait()
 	printProxyResumeHint(s.ID, waitErr != nil)
@@ -577,7 +577,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 func printProxyResumeHint(id string, abnormal bool) {
 	start, next := "\n", "\n"
 	if abnormal {
-		if _, err := unix.IoctlGetTermios(int(os.Stderr.Fd()), unix.TCGETS); err == nil {
+		if terminal(os.Stderr) {
 			// The terminal clamps the cursor to the bottom of the screen. Scroll
 			// past the old TUI and use CR explicitly if output is still in raw mode.
 			next = "\r\n\x1b[2K"
@@ -689,7 +689,7 @@ func stopSession(dir string, s Session, intent string) error {
 	var control proxyProcess
 	if readJSON(filepath.Join(dir, "proxy.json"), &control) == nil && control.Child.alive() {
 		issues = append(issues, revokeDesktop(dir, control.Token))
-		err := control.Child.send(unix.SIGINT)
+		err := control.Child.interrupt()
 		if err != nil && !errors.Is(err, os.ErrProcessDone) {
 			issues = append(issues, err)
 		}

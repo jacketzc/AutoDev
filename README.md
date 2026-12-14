@@ -4,10 +4,10 @@
 
 **Local multi-agent development with Codex and DeepSeek Harness.**
 
-![Platform: Linux amd64](https://img.shields.io/badge/platform-Linux_amd64-blue)
+![Linux amd64 / Windows x64 Preview](https://img.shields.io/badge/platform-Linux_amd64_%7C_Windows_x64_Preview-blue)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8)
-![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Codex_CLI-0.174.0_verified-555)
+![Codex CLI 0.174.0 verified](https://img.shields.io/badge/Linux_Codex_CLI-0.174.0_verified-555)
 [![CI](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)
 
 下载与更新说明见发布页。 [GitHub Release](https://github.com/jacketzc/AutoDev/releases)
@@ -27,7 +27,24 @@
 
 ## 快速开始
 
-### 环境要求
+### Windows 11 x64 Preview
+
+安装 Git for Windows 和 Windows 原生 Codex CLI。确认 `git --version` 和 `codex --version` 可用，运行 `codex login` 登录。解压 `autodev-windows-amd64.zip`，将所在目录加入用户 `PATH`。也可以从源码运行 `go build -o autodev.exe ./cmd/autodev`。无需 WSL、管理员权限或后台服务。
+
+在 PowerShell、CMD 或 Windows Terminal 中使用以下命令。恢复会话前先退出 Proxy。
+
+```powershell
+autodev --version
+autodev "C:\Projects\My App"
+autodev status
+autodev resume
+```
+
+首次配置向导只提供 Codex，DSH 仅支持 Linux。配置文件为 `%APPDATA%\autodev\config.toml`，会话目录为 `%LOCALAPPDATA%\autodev\sessions\`。标准 npm 启动入口会解析到随包提供的原生程序。其他包装脚本请在用户配置的 `[agents.codex]` 下指定 `executable = 'C:\Tools\codex.exe'`，并保留 Codex 安装目录中的配套资源。候选程序请使用原生可执行命令。
+
+Windows CI 使用 Server Runner、真实 Git、模拟 Codex 工作流和单独的官方 Codex 无认证协议检查。各项结果见 [CI 记录](https://github.com/jacketzc/AutoDev/actions/workflows/ci.yml)。Windows 11 真实登录、交互式 TUI、模型调用、原生沙盒与 Job Object 组合行为、桌面验收仍待验证。此预览不支持 Windows ARM64 或跨系统迁移会话。
+
+### Linux 环境要求
 
 - Linux 内核 5.3 或更新版本，运行环境需允许使用 pidfd 并可读取 `/proc`。预发布包面向 Linux x86-64（amd64）。
 - Git 可从 `PATH` 调用。目标项目至少包含一个提交，并具备自己的构建和测试环境。使用默认 Codex 后端时，还需让已登录的 Codex CLI 可从 `PATH` 调用。DeepSeek 的环境要求见下方章节。
@@ -38,7 +55,7 @@
 从 [GitHub Releases](https://github.com/jacketzc/AutoDev/releases) 下载与所需版本对应的 `autodev-linux-amd64.tar.gz` 和 `SHA256SUMS` 到同一目录，然后运行：
 
 ```bash
-sha256sum -c SHA256SUMS &&
+grep autodev-linux-amd64.tar.gz SHA256SUMS | sha256sum -c - &&
   tar -xzf autodev-linux-amd64.tar.gz &&
   install -Dm755 ./autodev ~/.local/bin/autodev &&
   ~/.local/bin/autodev --version
@@ -59,7 +76,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-在源码目录运行 `scripts/package-linux-amd64.sh vMAJOR.MINOR.PATCH[.REVISION]` 可构建 Linux amd64 归档。将版本参数替换为当前源码的 CLI 版本。 [打包脚本](scripts/package-linux-amd64.sh)
+在源码目录运行 `scripts/package-linux-amd64.sh v0.3.0-preview --windows` 可构建 Linux 和 Windows amd64 归档。将版本参数替换为当前源码的 CLI 版本。 [打包脚本](scripts/package-linux-amd64.sh)
 
 ### 在目标项目中使用
 
@@ -80,7 +97,7 @@ autodev
 
 ### 首次启动配置
 
-首次从终端新建会话且用户配置不存在时，AutoDev 会询问默认 Agent（Codex）、Worker 和 Reviewer 并发上限（3 和 2），以及是否配置所选 Agent 支持的高级选项。两个并发上限由当前操作系统用户下的所有 AutoDev 会话共享。确认后，向导将配置保存到 `~/.config/autodev/config.toml`。如果 `XDG_CONFIG_HOME` 是绝对路径，则保存到 `$XDG_CONFIG_HOME/autodev/config.toml`，然后启动会话。
+首次从终端新建会话且用户配置不存在时，AutoDev 会询问默认 Agent（Codex）、Worker 和 Reviewer 并发上限（3 和 2），以及是否配置所选 Agent 支持的高级选项。两个并发上限由当前操作系统用户下的所有 AutoDev 会话共享。在 Linux 上确认后，向导将配置保存到 `~/.config/autodev/config.toml`。如果 `XDG_CONFIG_HOME` 是绝对路径，则保存到 `$XDG_CONFIG_HOME/autodev/config.toml`，然后启动会话。
 
 Git 仓库和普通目录均支持此向导。已有配置按正常流程加载，格式错误会报错。非交互式调用、恢复会话和管理命令均跳过向导。依赖缺失时，可改选 Agent，或保存配置后退出且不创建会话。如果本次会话使用的 Agent 已就绪，也可以保留所选默认值并启动本次会话。之后可用 `autodev config --edit` 修改配置。`--agent` 只选择当前新建会话的后端，恢复时沿用会话绑定的后端。
 
@@ -188,7 +205,7 @@ Worker 返工上限按逻辑任务累计。非零常规轮次用完后，可用�
 
 ## 配置与权限
 
-内置默认值为 3 个并行 Worker、2 个并行 Reviewer、每个 Worker 0 个原生子 Agent（可显式配置启用）、每个任务 2 轮常规返工，默认允许视觉审查并采用临时桌面授权。配置依次由内置默认值、用户文件、项目根目录的 `.autodev.toml` 和 `AUTODEV_CONFIG_FILE` 指定的文件覆盖。项目和单次调用只能收紧用户级 Worker、Reviewer 并发上限。配置及数据使用 XDG 目录，默认路径为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。 [配置示例](config.example.toml)
+内置默认值为 3 个并行 Worker、2 个并行 Reviewer、每个 Worker 0 个原生子 Agent（可显式配置启用）、每个任务 2 轮常规返工，默认允许视觉审查并采用临时桌面授权。配置依次由内置默认值、用户文件、项目根目录的 `.autodev.toml` 和 `AUTODEV_CONFIG_FILE` 指定的文件覆盖。项目和单次调用只能收紧用户级 Worker、Reviewer 并发上限。Linux 配置及数据使用 XDG 目录，默认路径为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。 [配置示例](config.example.toml)
 
 Codex 后端沿用 Codex 的登录状态、原生沙盒、审批和 Hook 信任。Proxy 可为 Worker 和 Reviewer 指定模型及思考强度，新任务在省略参数时使用 Codex 默认值，恢复时沿用对应的先前设置。Worker 因原生权限无法提交时，Proxy 可检查后通过原生审批提交明确列出的文件。
 

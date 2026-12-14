@@ -16,8 +16,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
 )
 
 type tokenCounts struct {
@@ -402,51 +400,6 @@ func sessionUsage(dir string, s Session, session *os.File) usageReport {
 	return report
 }
 
-const usageOpenFlags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-
-func openUsageRoot(path string) (*os.File, error) {
-	fd, err := unix.Open(path, usageOpenFlags|unix.O_DIRECTORY, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), path), nil
-}
-
-// Descend from an already opened directory, with no symlinks in any component.
-// openat is available on all supported Linux versions.
-func openUsagePath(root *os.File, path string, directory bool) (*os.File, error) {
-	parts := strings.Split(path, string(filepath.Separator))
-	parent := root
-	for i, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			if parent != root {
-				parent.Close()
-			}
-			return nil, os.ErrInvalid
-		}
-		flags := usageOpenFlags
-		if directory || i < len(parts)-1 {
-			flags |= unix.O_DIRECTORY
-		}
-		fd, err := unix.Openat(int(parent.Fd()), part, flags, 0)
-		if parent != root {
-			parent.Close()
-		}
-		if err != nil {
-			return nil, err
-		}
-		parent = os.NewFile(uintptr(fd), part)
-	}
-	if !directory {
-		info, err := parent.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			parent.Close()
-			return nil, os.ErrInvalid
-		}
-	}
-	return parent, nil
-}
-
 func readUsageJSON(dir *os.File, name string, out any) error {
 	const limit = 1 << 20
 	f, err := openUsagePath(dir, name, false)
@@ -786,7 +739,7 @@ func (t *usageThread) scanRollout(in io.Reader, path string) {
 		AttachedThreadParentID string `json:"attached_thread_parent_id"`
 	}
 	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &first) != nil || first.Type != "session_meta" ||
-		json.Unmarshal(first.Payload, &meta) != nil || !strings.EqualFold(meta.ID, t.ID) || meta.Cwd != t.tree {
+		json.Unmarshal(first.Payload, &meta) != nil || !strings.EqualFold(meta.ID, t.ID) || !usageTreeMatches(meta.Cwd, t.tree) {
 		t.Issues = append(t.Issues, "Native rollout metadata does not verify the thread and its worktree.")
 		return
 	}
