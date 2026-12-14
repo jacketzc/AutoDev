@@ -61,6 +61,9 @@ func validateDSHRoute(provider, model, baseURL string) error {
 			parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 			return errors.New("agents.deepseek.base_url must be an HTTP(S) root without credentials, query or fragment")
 		}
+		if provider != dshOfficialProvider {
+			return errors.New("agents.deepseek.base_url requires provider = deepseek-official")
+		}
 	}
 	return nil
 }

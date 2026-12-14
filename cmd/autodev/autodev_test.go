@@ -358,6 +358,8 @@ func TestDSHGatewayRouteConfig(t *testing.T) {
 		"[agents.deepseek]\nprovider = 'deepseek-personal'\n",
 		"[agents.deepseek]\nbase_url = 'https://gateway.example/v1?tenant=1'\n",
 		"[agents.deepseek]\nmodel = 'not a model id'\n",
+		"[agents.deepseek]\nbase_url = 'https://gateway.example/v1'\n",
+		"[agents.deepseek]\nprovider = 'deepseek-account'\nbase_url = 'https://gateway.example/v1'\n",
 	} {
 		write(contents)
 		if _, _, err := loadConfig(root, ""); err == nil {

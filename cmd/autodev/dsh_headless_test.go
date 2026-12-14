@@ -487,23 +487,22 @@ func TestDSHHeadlessNativeTurn(t *testing.T) {
 	}))
 	defer server.Close()
 
+	route := dshRoute{Provider: dshOfficialProvider, Model: "deepseek-v4-flash", BaseURL: server.URL}
 	r := Run{Role: "reviewer", Task: "synthetic", Tree: tree, Prompt: "Synthetic reviewer turn", Effort: "low"}
 	for _, runID := range []string{"initial", "resume"} {
 		r.ID = runID
 		var err error
-		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials, dshRoute{})
+		r.Args, err = prepareDSHHeadless(dir, r, executable, credentials, route)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// This override is confined to the test's temporary profile. Route
-		// the installed native provider to the synthetic loopback transport.
+		// This override is confined to the test's temporary profile: the
+		// synthetic endpoint has no title model.
 		f, err := os.OpenFile(r.Args[3], os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = fmt.Fprintf(f, "\n- id: llm-deepseek\n  disabled: false\n  config:\n    baseURL: %q\n"+
-			"- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-flash\n    reasoningEffort: low\n"+
-			"- id: session-title-llm\n  disabled: true\n", server.URL)
+		_, err = fmt.Fprintf(f, "\n- id: session-title-llm\n  disabled: true\n")
 		if closeErr := f.Close(); err != nil || closeErr != nil {
 			t.Fatal(err, closeErr)
 		}
