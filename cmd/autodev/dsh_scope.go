@@ -28,9 +28,19 @@ func (scope *dshScope) flags(f *flag.FlagSet) {
 		return nil
 	})
 	f.Func("unattended-preview", "", func(value string) error {
-		var argv []string
-		if json.Unmarshal([]byte(value), &argv) != nil || len(argv) == 0 || argv[0] == "" || strings.ContainsRune(strings.Join(argv, ""), 0) {
+		var values []any
+		if json.Unmarshal([]byte(value), &values) != nil || len(values) == 0 {
 			return errors.New("provide a JSON array of command arguments")
+		}
+		argv := make([]string, len(values))
+		for i, item := range values {
+			// encoding/json accepts null into a string and replaces malformed
+			// UTF-8 or surrogate escapes with U+FFFD. Neither may grant argv.
+			arg, ok := item.(string)
+			if !ok || i == 0 && arg == "" || strings.ContainsAny(arg, "\x00\uFFFD") {
+				return errors.New("expected a nonempty command and string arguments without NUL or U+FFFD")
+			}
+			argv[i] = arg
 		}
 		scope.Previews = append(scope.Previews, argv)
 		return nil

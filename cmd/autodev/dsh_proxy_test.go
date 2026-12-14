@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,10 +87,18 @@ func TestDSHScopeFlags(t *testing.T) {
 		{"--unattended-preview", `["go","test"]`},
 		{"--unattended-task", "one", "--unattended-preview", "go test"},
 		{"--unattended-task", "one", "--unattended-preview", `[]`},
+		{"--unattended-task", "one", "--unattended-preview", `["tool",null]`},
+		{"--unattended-task", "one", "--unattended-preview", `["tool","\ud800"]`},
+		{"--unattended-task", "one", "--unattended-preview", "[\"tool\",\"\xff\"]"},
+		{"--unattended-task", "one", "--unattended-preview", `["tool","\u0000"]`},
 	} {
 		if _, err := parse(args...); err == nil {
-			t.Fatalf("accepted %v", args)
+			t.Errorf("accepted %q", args)
 		}
+	}
+	valid, err := parse("--unattended-task", "one", "--unattended-preview", `["tool","","\ud83d\ude00"]`)
+	if err != nil || len(valid.Previews) != 1 || !slices.Equal(valid.Previews[0], []string{"tool", "", "😀"}) {
+		t.Fatalf("preview arguments changed: %+v, err = %v", valid, err)
 	}
 	scope, err := parse("--unattended-task", "one", "--unattended-task=two", "--unattended-preview", `["go","test"]`)
 	if err != nil || len(scope.Tasks) != 2 || len(scope.Previews) != 1 {
