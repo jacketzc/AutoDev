@@ -127,21 +127,15 @@ npm ls --prefix "$dsh_dir" --depth=0
 
 DSH Proxy 通过 `autodev_managed` 和原生审批协调开发。Worker 和 Reviewer 使用官方 `dsh headless`。AutoDev 二进制、DSH 启动器、TUI 模块和会话状态目录须位于 `/tmp`、系统临时目录（可由 `TMPDIR` 指定）及集成工作树之外，Git 元数据也须位于 `/tmp` 之外。该后端不支持视觉审查、桌面自动化、MCP 或子 Agent。 [示例配置](config.example.toml)
 
-#### DSH 无人值守任务
+#### DSH 无人值守开发
 
-保持 `/permission workspace-write`。**完全权限不适用于 AutoDev DSH**。它把审批策略切到 `never`，DSH 会直接拒绝需要询问的操作。若用 Shift+Tab 误切，请在 TUI 输入 `/permission workspace-write` 后重试。若恢复时因策略不符无法绑定，使用 `autodev resume --recover ID` 打开替代线程。
+1. 在项目目录运行 `autodev --agent deepseek`。
+2. 在 DSH TUI 输入 `/permission danger-full-access`，或用 Shift+Tab 切到「完全权限」。
+3. 提交任务书，说明工作范围和验证要求。Proxy 可以自主拆分任务、创建 Worker 和独立 Reviewer、返工、捕获、集成和运行预览，无需预登记任务或逐次点击批准。
 
-默认每次变更都要审批。`--approve-for-me` 仅用于 Codex。要提前授权本次 DSH 启动中的指定任务，在命令行列出主仓库的 Worker 任务 ID，并在需求中使用同一 ID。
+**完全权限只适用于可信环境。** Proxy 的原生 Shell 可以在工作区外读写，预览命令会在宿主机执行。恢复会话时 DSH 可能保留完全权限，使用 `/permission status` 检查。输入 `/permission workspace-write` 可恢复默认逐次审批。
 
-```sh
-autodev --agent deepseek --unattended-task issue4 --unattended-task issue5 \
-  --unattended-preview '["go","test","./..."]' ./project
-autodev resume --unattended-task issue4 SESSION_ID
-```
-
-授权覆盖这些任务的 Worker 与关联审查、捕获和集成。预览需另行指定完整参数，示例仅允许在这些任务刚集成的版本上执行 `preview start --source -- go test ./...`。预览在宿主机执行，可能运行项目代码。仅为可信项目指定命令，参数会提供给 Proxy，请勿包含密钥。
-
-授权只匹配任务 ID 和运行记录，无法判断提示词是否符合工单意图。恢复时需重新指定授权。其他任务、跨仓库变更、清理、验收和交付记录仍需审批。详见[授权范围和审计记录](docs/BEHAVIOR.md#dsh-任务授权)。
+Worker 和 Reviewer 保留各自的沙盒与返工限制。强制清理、记录验收或交付需切回逐次审批并获得明确授权。远程 Git 和发布仍需单独授权。`--approve-for-me` 仅用于 Codex。[权限与审计](docs/BEHAVIOR.md#dsh-权限与审计)
 
 ## 演示
 

@@ -32,8 +32,7 @@ const usage = `AutoDev v` + version + `
   autodev tools                   describe Proxy commands
   autodev --version
 Use --approve-for-me as a prefix to use native Codex automatic approval review.
-For DeepSeek start or resume, repeat --unattended-task NAME for primary tasks.
-Optionally allow exact source preview argv with --unattended-preview '["go","test","./..."]'.
+DeepSeek follows the TUI permission preset. Full access runs development tasks unattended.
 Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
 
 const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
@@ -92,9 +91,11 @@ func main() {
 	}
 }
 
+var errDSHAutoReview = errors.New("--approve-for-me is only supported for Codex. DeepSeek follows the TUI permission preset (/permission)")
+
 func dispatch(args []string) error {
 	if len(args) == 0 {
-		return startSession(".", "", dshScope{})
+		return startSession(".", "")
 	}
 	if args[0] == "--approve-for-me" {
 		if err := os.Setenv("AUTODEV_NATIVE_AUTO_REVIEW", "1"); err != nil {
@@ -102,11 +103,9 @@ func dispatch(args []string) error {
 		}
 		return dispatch(args[1:])
 	}
-	if args[0] == "--agent" || strings.HasPrefix(args[0], "--agent=") || strings.HasPrefix(args[0], "--unattended-") {
+	if args[0] == "--agent" || strings.HasPrefix(args[0], "--agent=") {
 		f := flags("start")
 		agent := f.String("agent", "", "")
-		var scope dshScope
-		scope.flags(f)
 		auto := f.Bool("approve-for-me", false, "")
 		if err := f.Parse(args); err != nil {
 			return err
@@ -114,13 +113,16 @@ func dispatch(args []string) error {
 		if *agent == dshAgent && !supportsDSH {
 			return errDSHUnsupported
 		}
+		if !validAgent(*agent) {
+			return fmt.Errorf("unknown agent %q (choose codex or deepseek)", *agent)
+		}
+		if *agent == dshAgent && (*auto || os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1") {
+			return errDSHAutoReview
+		}
 		if *auto {
 			if err := os.Setenv("AUTODEV_NATIVE_AUTO_REVIEW", "1"); err != nil {
 				return err
 			}
-		}
-		if !validAgent(*agent) && (*agent != "" || len(scope.Tasks)+len(scope.Previews) == 0) {
-			return fmt.Errorf("unknown agent %q (choose codex or deepseek)", *agent)
 		}
 		path := "."
 		switch f.NArg() {
@@ -130,7 +132,7 @@ func dispatch(args []string) error {
 		default:
 			return errors.New("usage: autodev --agent NAME [PATH]")
 		}
-		return startSession(path, *agent, scope)
+		return startSession(path, *agent)
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -147,18 +149,12 @@ func dispatch(args []string) error {
 		}
 		return runProcess(args[1], args[2], args[3])
 	case "resume":
-		f := flags("resume")
-		var scope dshScope
-		scope.flags(f)
-		recoverMode := f.Bool("recover", false, "")
-		if err := f.Parse(args[1:]); err != nil {
-			return err
-		}
-		dir, s, err := chooseSession(f.Args(), true)
+		recoverMode, rest := presence(args[1:], "--recover")
+		dir, s, err := chooseSession(rest, true)
 		if err != nil {
 			return err
 		}
-		return proxy(dir, s, *recoverMode, scope)
+		return proxy(dir, s, recoverMode)
 	case "relocate":
 		if len(args) != 3 {
 			return errors.New("usage: autodev relocate ID PATH")
@@ -226,17 +222,17 @@ func dispatch(args []string) error {
 		if s.Agent == dshAgent {
 			return errors.New("DeepSeek managed operations require the native autodev_managed tool")
 		}
-		return managedCommand(dir, s, args)
+		return managedCommand(dir, s, args, false)
 	default:
 		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
 			return errors.New("see autodev --help")
 		}
-		return startSession(args[0], "", dshScope{})
+		return startSession(args[0], "")
 	}
 	return nil
 }
 
-func managedCommand(dir string, s Session, args []string) error {
+func managedCommand(dir string, s Session, args []string, unattended bool) error {
 	switch args[0] {
 	case "repo":
 		return repoCommand(dir, s, args[1:])
@@ -247,7 +243,7 @@ func managedCommand(dir string, s Session, args []string) error {
 	case "preview":
 		return previews(dir, s, args[1:])
 	case "session":
-		return sessionCommand(dir, s, args[1:])
+		return sessionCommand(dir, s, args[1:], unattended)
 	case "desktop":
 		return desktop(dir, s, args[1:])
 	}
@@ -291,7 +287,7 @@ func configCommand(args []string) error {
 	return nil
 }
 
-func startSession(path, selected string, scope dshScope) error {
+func startSession(path, selected string) error {
 	startDir, project, err := launchProject(path)
 	if err != nil {
 		return err
@@ -307,9 +303,6 @@ func startSession(path, selected string, scope dshScope) error {
 	if selected == "" {
 		selected = c.DefaultAgent
 	}
-	if err := scope.validate(selected, project); err != nil {
-		return err
-	}
 	executable, err := executableFor(selected, c)
 	if err != nil {
 		return err
@@ -321,6 +314,9 @@ func startSession(path, selected string, scope dshScope) error {
 		if _, err := dshCredentials(c); err != nil {
 			return err
 		}
+	}
+	if selected == dshAgent && os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
+		return errDSHAutoReview
 	}
 	s := Session{Version: 4, Agent: selected, ID: newID(), Project: project, StartDir: startDir, Created: time.Now()}
 	if err := os.MkdirAll(storage(), 0700); err != nil {
@@ -352,7 +348,7 @@ func startSession(path, selected string, scope dshScope) error {
 		}
 	}
 	fmt.Fprintln(os.Stderr, "AutoDev session", s.ID, "in", integration(dir))
-	return proxy(dir, s, false, scope)
+	return proxy(dir, s, false)
 }
 
 func sessionID(id string) (string, Session, error) {
@@ -480,7 +476,7 @@ func verifyProxyDir(dir string, s Session) error {
 	return verifyIntegration(dir, s, "")
 }
 
-func proxy(dir string, s Session, recoverMode bool, scope dshScope) error {
+func proxy(dir string, s Session, recoverMode bool) error {
 	lease, err := lock(filepath.Join(dir, "proxy.lock"), false)
 	if err != nil {
 		return fmt.Errorf("cannot launch Proxy: %w", err)
@@ -492,9 +488,6 @@ func proxy(dir string, s Session, recoverMode bool, scope dshScope) error {
 	}
 	c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
 	if err != nil {
-		return err
-	}
-	if err := scope.validate(s.Agent, s.Project); err != nil {
 		return err
 	}
 	executable, err := executableFor(s.Agent, c)
@@ -544,7 +537,10 @@ func proxy(dir string, s Session, recoverMode bool, scope dshScope) error {
 		return err
 	}
 	if s.Agent == dshAgent {
-		return runDSHProxy(dir, s, c, bin, executable, instructions, control, lease, recoverMode, scope)
+		if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
+			return errDSHAutoReview
+		}
+		return runDSHProxy(dir, s, c, bin, executable, instructions, control, lease, recoverMode)
 	}
 	if s.Proxy == "" || recoverMode {
 		var createOverrides []string

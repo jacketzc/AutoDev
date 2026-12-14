@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const name = 'autodev-dsh-proxy'
-export const inject = ['agents', 'sessions', 'workingDirectory', 'tools', 'approval', 'systemPrompt', 'sessionTitle']
+export const inject = ['agents', 'sessions', 'workingDirectory', 'tools', 'approval', 'permissionPresets', 'sandboxPolicy', 'systemPrompt', 'sessionTitle']
 
 const toolName = 'autodev_managed'
 const commands = {
@@ -30,7 +30,7 @@ When a session note is needed, use ["session","record","--kind","KIND","--text",
 Reserve the idle Worker worktree for direct Proxy repair: ["session","round","--task","NAME"]. After committing the repair with native Git, record it: ["agent","capture","WORKER_RUN","--proxy-repair"]. Use the returned run for exact independent review. Release an abandoned reservation with ["session","round","--task","NAME","--cancel"].
 Inspect cleanup with ["clean"], remove eligible worktrees with ["clean","--apply"], or run ["forceclean"] for this session only when Human explicitly requests forced cleanup.
 Other commands: agent status RUN, agent stop RUN, preview stop RUN, preview restart RUN.
-Read-only help, status, wait, and result ordinarily need no approval. Mutations require native approval outside the explicit launch scope. Keep /permission workspace-write.`
+Read-only help, status, wait, and result ordinarily need no approval. workspace-write asks for each mutation. In danger-full-access coordinate the requested work autonomously, including Worker and Reviewer runs.`
 
 function helpRequest(args) {
   return Array.isArray(args) && (
@@ -88,8 +88,7 @@ export async function apply(ctx, config) {
     try {
       const value = readJSON(grantPath)
       return value.Generation === generation && value.SessionID === grant.SessionID && value.Tree === grant.Tree &&
-        value.ExpectedID === grant.ExpectedID && value.Bin === grant.Bin &&
-        JSON.stringify(value.Scope) === JSON.stringify(grant.Scope)
+        value.ExpectedID === grant.ExpectedID && value.Bin === grant.Bin
     } catch {
       return false
     }
@@ -102,11 +101,19 @@ export async function apply(ctx, config) {
   const asked = new WeakMap()
   const admitted = new WeakMap()
 
-  function policyError(agent) {
-    const policy = ctx.approval.effectivePolicy(agent.session)
-    if (policy !== 'ask') {
-      return `AutoDev requires DSH approval=ask (got ${policy}). Full access rejects approval requests. Use /permission workspace-write or run autodev resume --recover ${grant.SessionID}.`
-    }
+  function permission(session) {
+    const policy = ctx.approval.effectivePolicy(session)
+    if (policy === 'ask') return 'ask'
+    // A custom never policy rejects asks. Only the actual full-access
+    // preset with both native settings in effect removes our prompt.
+    if (policy === 'never' && ctx.permissionPresets.current(session) === 'danger-full-access' &&
+        ctx.sandboxPolicy.resolve({ session }).mode === 'danger-full-access') return 'full'
+    throw new Error(`Unsupported AutoDev DSH approval policy (${policy}). Use /permission workspace-write or run autodev resume --recover ${grant.SessionID}.`)
+  }
+
+  function checkDecision(exec, decision, args) {
+    if (!decision || decision.args !== JSON.stringify(args)) return 'Missing native pre-execute approval for these AutoDev arguments'
+    if (decision.permission !== permission(exec.agent.session)) return 'DSH permission changed. Retry the AutoDev operation.'
   }
 
   function checkAgent(agent) {
@@ -125,8 +132,6 @@ export async function apply(ctx, config) {
     if (revoked || !bound || exec.agent !== bound || exec.parent !== undefined || !checkAgent(exec.agent)) {
       return 'AutoDev managed operation requires the bound native Proxy and worktree'
     }
-    const policy = policyError(exec.agent)
-    if (policy) return policy
     if (!current()) return 'AutoDev DSH Proxy generation has expired'
     if (exec.signal.aborted) return 'AutoDev managed operation was cancelled'
     const binding = readJSON(bindingPath)
@@ -144,58 +149,6 @@ export async function apply(ctx, config) {
     for (const cancel of active) cancel()
   }
 
-  async function invoke(args, exec, scopeMode) {
-    exec.signal.throwIfAborted()
-    const ticket = randomBytes(24).toString('hex')
-    const nonce = randomBytes(32).toString('hex')
-    const admission = join(control, 'admissions', `${ticket}.json`)
-    publishJSON(admission, {
-      Digest: createHash('sha256').update(nonce).digest('hex'),
-      Generation: generation,
-      NativeID: exec.agent.id,
-      Tree: grant.Tree,
-      Args: args,
-      ScopeMode: scopeMode,
-      Expires: Date.now() + 15000,
-    }, true)
-    let cancel
-    try {
-      return await new Promise((resolve, reject) => {
-        const child = spawn(grant.Bin, ['_dsh', grant.SessionID, generation, exec.agent.id, ...args], {
-          cwd: grant.Tree, env: grant.Env, stdio: ['pipe', 'pipe', 'pipe'],
-        })
-        let output = ''
-        let timer
-        const capture = data => { output = (output + data).slice(-64000) }
-        cancel = () => {
-          if (timer) return
-          child.kill('SIGTERM')
-          timer = setTimeout(() => child.kill('SIGKILL'), 2000)
-          timer.unref()
-        }
-        active.add(cancel)
-        exec.signal.addEventListener('abort', cancel, { once: true })
-        child.stdout.on('data', capture)
-        child.stderr.on('data', capture)
-        child.stdin.on('error', () => {})
-        child.on('error', reject)
-        child.on('close', (code, signal) => {
-          clearTimeout(timer)
-          if (code === 0 && !exec.signal.aborted && !revoked) resolve(output)
-          else reject(new Error(`AutoDev operation failed (${code ?? signal}): ${output}`))
-        })
-        child.stdin.end(`${JSON.stringify({ Ticket: ticket, Nonce: nonce })}\n`)
-        if (exec.signal.aborted || revoked) cancel()
-      })
-    } finally {
-      if (cancel) {
-        exec.signal.removeEventListener('abort', cancel)
-        active.delete(cancel)
-      }
-      rmSync(admission, { force: true })
-    }
-  }
-
   const definition = defineTool({
     name: toolName,
     description: 'Coordinate independent development and review in AutoDev. For a complete feature, new application, or complex refactor, start a Worker and review the exact result before integration. Simple low-risk edits can be done directly. Call with args ["help"] for syntax. Start a Worker with ["agent","start","worker","--task","NAME","--prompt","TASK"].',
@@ -209,9 +162,58 @@ export async function apply(ctx, config) {
       if (denial) throw new Error(denial)
       const decision = admitted.get(exec)
       admitted.delete(exec)
-      if (!decision || decision.args !== JSON.stringify(args)) throw new Error('Missing native pre-execute approval for these AutoDev arguments')
+      const reason = checkDecision(exec, decision, args)
+      if (reason) throw new Error(reason)
       if (helpRequest(args)) return help
-      return invoke(args, exec, decision.mode)
+      exec.signal.throwIfAborted()
+      const ticket = randomBytes(24).toString('hex')
+      const nonce = randomBytes(32).toString('hex')
+      const admission = join(control, 'admissions', `${ticket}.json`)
+      publishJSON(admission, {
+        Digest: createHash('sha256').update(nonce).digest('hex'),
+        Generation: generation,
+        NativeID: exec.agent.id,
+        Tree: grant.Tree,
+        Args: args,
+        Unattended: decision.permission === 'full' && requiresApproval(args),
+        Expires: Date.now() + 15000,
+      }, true)
+      let cancel
+      try {
+        return await new Promise((resolve, reject) => {
+          const child = spawn(grant.Bin, ['_dsh', grant.SessionID, generation, exec.agent.id, ...args], {
+            cwd: grant.Tree, env: grant.Env, stdio: ['pipe', 'pipe', 'pipe'],
+          })
+          let output = ''
+          let timer
+          const capture = data => { output = (output + data).slice(-64000) }
+          cancel = () => {
+            if (timer) return
+            child.kill('SIGTERM')
+            timer = setTimeout(() => child.kill('SIGKILL'), 2000)
+            timer.unref()
+          }
+          active.add(cancel)
+          exec.signal.addEventListener('abort', cancel, { once: true })
+          child.stdout.on('data', capture)
+          child.stderr.on('data', capture)
+          child.stdin.on('error', () => {})
+          child.on('error', reject)
+          child.on('close', (code, signal) => {
+            clearTimeout(timer)
+            if (code === 0 && !exec.signal.aborted && !revoked) resolve(output)
+            else reject(new Error(`AutoDev operation failed (${code ?? signal}): ${output}`))
+          })
+          child.stdin.end(`${JSON.stringify({ Ticket: ticket, Nonce: nonce })}\n`)
+          if (exec.signal.aborted || revoked) cancel()
+        })
+      } finally {
+        if (cancel) {
+          exec.signal.removeEventListener('abort', cancel)
+          active.delete(cancel)
+        }
+        rmSync(admission, { force: true })
+      }
     },
   })
 
@@ -219,21 +221,14 @@ export async function apply(ctx, config) {
     if (exec.name !== toolName) return next()
     let reason = denyExecution(exec)
     if (reason) return { kind: 'deny', reason }
+    const args = exec.arguments.args
+    const decision = { args: JSON.stringify(args), permission: permission(exec.agent.session) }
     const preceding = await next()
     if (preceding.kind === 'deny' || preceding.kind === 'cancel') return preceding
-    reason = denyExecution(exec)
+    reason = denyExecution(exec) || checkDecision(exec, decision, exec.arguments.args)
     if (reason) return { kind: 'deny', reason }
-    const args = [...exec.arguments.args]
-    const decision = { args: JSON.stringify(args), mode: '' }
-    const mutation = requiresApproval(args)
-    if (mutation && grant.Scope?.Tasks?.length && preceding.kind === 'allow') {
-      const result = await invoke(args, exec, 'check')
-      reason = denyExecution(exec)
-      if (reason) return { kind: 'deny', reason }
-      if (result.trim() === 'scoped') decision.mode = 'run'
-    }
     asked.set(exec, decision)
-    if (!mutation || decision.mode) return preceding
+    if (!requiresApproval(args) || decision.permission === 'full') return preceding
     const [command, operation] = args
     return { kind: 'ask', reason: `Allow the bound AutoDev Proxy to run ${[command, operation].filter(Boolean).join(' ')} once? Review this tool call's arguments before approving.` }
   }, { global: true })
@@ -249,7 +244,8 @@ export async function apply(ctx, config) {
     if (denial) return denial
     const decision = asked.get(exec)
     asked.delete(exec)
-    if (!decision || decision.args !== JSON.stringify(exec.arguments.args)) return 'Missing native pre-execute policy for these AutoDev arguments'
+    const reason = checkDecision(exec, decision, exec.arguments.args)
+    if (reason) return reason
     admitted.set(exec, decision)
     return undefined
   })
@@ -261,8 +257,7 @@ export async function apply(ctx, config) {
         (grant.ExpectedID ? agent.id !== grant.ExpectedID || source !== 'resume' : source !== 'startup')) {
       throw new Error('AutoDev DSH Proxy native startup identity does not match this launch')
     }
-    const reason = policyError(agent)
-    if (reason) throw new Error(reason)
+    permission(agent.session)
     const used = join(control, `used-${generation}`)
     try {
       closeSync(openSync(used, 'wx', 0o600))
@@ -275,8 +270,7 @@ export async function apply(ctx, config) {
       throw new Error('AutoDev DSH Proxy could not flush and bind the native session')
     }
     signal?.throwIfAborted()
-    const changed = policyError(agent)
-    if (changed) throw new Error(changed)
+    permission(agent.session)
     bound = agent
     const disposeRole = agent.ctx.systemPrompt.section({
       name: 'autodev:proxy-role',

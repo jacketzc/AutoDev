@@ -24,16 +24,17 @@ AutoDev 支持从普通非 Git 目录启动。Proxy 可按需关联一个或多�
 
 `--agent deepseek` 选择固定版本的 DSH TUI，通过小型 Cordis 插件绑定原生 Agent、Session、集成目录和本次启动。变更类受管工具默认先走原生审批，再用一次性调用凭据进入相同的 AutoDev 操作。切换到其他原生角色或失效的绑定不能发起受管调用。已经接纳的独立 Runner 继续使用 AutoDev 的槽位、日志和停止机制。
 
-### DSH 任务授权
+### DSH 权限与审计
 
-绑定和每次调用都要求 DSH 原生策略为 `ask`。完全权限会切到 `never` 并拒绝询问。请使用 `/permission workspace-write`，若无法恢复原线程则用 `autodev resume --recover ID`。AutoDev 不加载实验性自动审查插件。
+默认 `workspace-write` 对受管变更逐次询问。用户在 TUI 选择 `/permission danger-full-access` 后，Proxy 根据任务书自行选择任务 ID、启动和恢复 Worker 与 Reviewer、捕获结果、集成并执行宿主机预览。完全权限也允许 Proxy 的原生 Shell 在工作区外读写。仅在信任项目及运行环境时使用。
 
-新建和恢复时都可重复传入 `--unattended-task NAME` 和可选的 `--unattended-preview '["go","test","./..."]'`，放在路径或会话 ID 之前。授权只限本次启动和初始 Git 仓库，项目配置不能开启。任务 ID 允许 Proxy 指定该任务的提示词、文件和低风险判断，使用前应确认信任范围。
+AutoDev 在绑定和调用时读取原生会话。仅当有效预设与沙盒均为 `danger-full-access` 且审批策略为 `never` 时才免去 AutoDev 的例行询问。单独设置 `never` 会导致 DSH 拒绝询问，因此不匹配的组合会报错。其他原生策略的询问、拒绝或取消仍然生效。若会话无法绑定，可用 `autodev resume --recover ID` 打开替代线程。
 
-- 支持启动或恢复 Worker、按 `--for WORKER_RUN` 关联的 Reviewer、`agent capture RUN [--commit-message TEXT -- PATH...]` 和 `git integrate --from RUN --review REVIEW` 或 `--reason EVIDENCE`。已有审查和返工限制保持生效。
-- `preview start [--repo primary] --source -- COMMAND ARG...` 必须逐项匹配一个授权参数数组，且当前 HEAD 必须是已授权任务的集成记录。预览直接执行宿主机程序，请勿授权不受信任的代码。
-- 其他变更、独立审查、显式选择其他仓库和未匹配的参数组合仍走原生审批。原生拒绝、取消和其他审批要求优先。授权不涉及远程 Git 和发布。
-- 预检和执行分别使用一次性凭据。执行时重新核对本次启动、任务和运行记录，先在会话 `notes/` 写入 `unattended_admission`（含启动标识、操作和参数摘要）。接纳记录不代表操作成功，请查看实际运行日志和 Git 结果。
+恢复时以 DSH 当前预设为准。用 `/permission status` 查看，用 `/permission workspace-write` 恢复逐次审批。审批与执行之间权限发生变化时需重试。已启动的 Runner 继续运行。强制清理、记录验收或交付仍需显式授权并切回逐次审批。完全权限不授予远程 Git 或发布权限。
+
+每次受管操作保留原生身份、工作树、启动标识和一次性凭据校验。无人值守变更在分派前向会话 `notes/` 写入 `unattended_admission`，包含启动标识、权限预设、操作和参数摘要。接纳记录不代表操作成功，请查看运行日志和 Git 结果。
+
+### DSH 执行与恢复
 
 Worker 和 Reviewer 通过官方 `dsh headless` 运行，分别使用原生 workspace-write 和 read-only，在模型连接之外限制 Shell。Worker 使用自己的工作树与私有临时目录。Reviewer 的工具禁止网络连接，审查使用准确的 Base/Head 和既有 JSON Schema。退出码、原生 Session 与完整终止事件共同决定是否完成。可在同一个 Reviewer Session 内自动补救一次格式错误，独立保存日志，不占逻辑缺陷返工次数。
 

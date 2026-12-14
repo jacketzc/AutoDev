@@ -1128,7 +1128,7 @@ func grantRemedy(args []string) error {
 	})
 }
 
-func sessionCommand(dir string, s Session, args []string) error {
+func sessionCommand(dir string, s Session, args []string, unattended bool) error {
 	if len(args) == 0 {
 		return errors.New("see autodev tools")
 	}
@@ -1151,7 +1151,11 @@ func sessionCommand(dir string, s Session, args []string) error {
 			return errors.New("record text is required")
 		}
 		switch *kind {
-		case "requirement", "disposition", "acceptance", "delivery", "pause", "complete":
+		case "acceptance", "delivery":
+			if unattended {
+				return errors.New("acceptance and delivery records require explicit approval. Use /permission workspace-write")
+			}
+		case "requirement", "disposition", "pause", "complete":
 		default:
 			return errors.New("invalid record kind")
 		}

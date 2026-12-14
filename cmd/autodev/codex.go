@@ -43,7 +43,7 @@ func proxyInstructions(agent string) string {
 		return commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools
 	}
 	return commonPrompt + "\n" + proxyRole + `
-Use autodev_managed with one AutoDev command as separate argument tokens. Call {"args":["help"]} for examples. Use inline --prompt. Mutations require native approval unless explicitly scoped for this launch. If a Worker cannot commit, inspect its changes and use agent capture RUN --commit-message MESSAGE -- PATHS for explicit files. DSH has no visual review, desktop automation, native subagents or Codex approval reviewer.`
+Use autodev_managed with one AutoDev command as separate argument tokens. Call {"args":["help"]} for examples. Use inline --prompt. Follow the live DSH permission preset. In danger-full-access, work autonomously from the task brief. Choose task IDs, start Workers and independent Reviewers, handle repairs, integrate and verify without asking for routine approvals. Stay within the authorized scope. Full access does not authorize forced cleanup, acceptance, delivery, remote Git or releases. If a Worker cannot commit, inspect its changes and use agent capture RUN --commit-message MESSAGE -- PATHS for explicit files. DSH has no visual review, desktop automation, native subagents or Codex approval reviewer.`
 }
 
 const workerPrompt = `You are an independent AutoDev Worker. Work only in your assigned worktree. Implement, test and commit the specific changes when native permissions allow. If Git writes need approval, leave the changes intact for Proxy. Do not start AutoDev agents. Report briefly under summary, verification, issues and evidence. Use recorded run and Git metadata for identifiers and versions.`

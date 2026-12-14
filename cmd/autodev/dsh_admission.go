@@ -21,8 +21,8 @@ type dshBinding struct {
 type dshAdmission struct {
 	Digest, Generation, NativeID, Tree string
 	Args                               []string
-	ScopeMode                          string
 	Expires                            int64
+	Unattended                         bool
 }
 
 func readDSHBinding(dir, generation string) (dshBinding, error) {
@@ -69,7 +69,7 @@ func recoverDSHBinding(dir string, s Session, replacing bool) (Session, error) {
 	return recordProxyID(dir, binding.NativeID)
 }
 
-func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions string, control proxyProcess, lease *os.File, recoverMode bool, scope dshScope) error {
+func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions string, control proxyProcess, lease *os.File, recoverMode bool) error {
 	modules, err := nativeDSHModules(executable, c)
 	if err != nil {
 		return err
@@ -89,7 +89,7 @@ func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions 
 		return errors.New("invalid saved DeepSeek Session ID; use resume --recover")
 	}
 	tree := integration(dir)
-	cmd, err := prepareDSHProxy(dir, tree, s.ID, expected, control.Token, instructions, bin, executable, modules, credentials, dshModelRoute(c), scope)
+	cmd, err := prepareDSHProxy(dir, tree, s.ID, expected, control.Token, instructions, bin, executable, modules, credentials, dshModelRoute(c))
 	if err != nil {
 		return err
 	}
@@ -241,8 +241,17 @@ func dispatchDSH(args []string) error {
 	if err := verifyProxyDir(dir, s); err != nil {
 		return err
 	}
-	if ticket.ScopeMode != "" {
-		return dispatchScoped(dir, s, ticket)
+	if ticket.Unattended {
+		if command[0] == "forceclean" || len(command) < 2 {
+			return errors.New("no unattended admission for this operation. Use /permission workspace-write")
+		}
+		// Full access removes the native prompt. Keep a durable receipt without
+		// copying prompts or preview command secrets into the session notes.
+		data, _ := json.Marshal(command)
+		if err := note(dir, Note{Kind: "unattended_admission",
+			Text: fmt.Sprintf("%s danger-full-access %s sha256=%x", generation, strings.Join(command[:2], " "), sha256.Sum256(data))}); err != nil {
+			return err
+		}
 	}
 	switch command[0] {
 	case "clean":
@@ -250,7 +259,7 @@ func dispatchDSH(args []string) error {
 	case "forceclean":
 		return clean(dir, s, true, true)
 	default:
-		return managedCommand(dir, s, command)
+		return managedCommand(dir, s, command, ticket.Unattended)
 	}
 }
 

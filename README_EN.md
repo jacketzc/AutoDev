@@ -127,21 +127,15 @@ The subscription account route is the default. To use a Messages-compatible endp
 
 The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use official `dsh headless`. Keep the AutoDev binary, DSH launcher, TUI modules, and session state outside `/tmp`, the system temporary directory (which can be set by `TMPDIR`), and the integration worktree. Keep Git metadata outside `/tmp`. Visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
 
-#### Unattended DSH tasks
+#### Unattended DSH development
 
-Keep `/permission workspace-write`. **Full access is incompatible with AutoDev DSH**. It sets approval to `never`, so DSH rejects requests that require a prompt. If Shift+Tab changed the preset, run `/permission workspace-write` in the TUI and retry. If the saved policy prevents binding on resume, open a replacement thread with `autodev resume --recover ID`.
+1. Run `autodev --agent deepseek` in the project directory.
+2. In the DSH TUI, enter `/permission danger-full-access` or use Shift+Tab to select full access.
+3. Provide the task brief, scope and verification requirements. The Proxy can choose task IDs, start Workers and independent Reviewers, manage repairs, capture changes, integrate and run previews without preregistering tasks or requesting approval for each step.
 
-Mutations require approval by default. `--approve-for-me` is Codex-only. To preauthorize tasks for one DSH launch, list their primary repository Worker IDs and use the same IDs in your request.
+**Use full access only in trusted environments.** The native Proxy shell can read and write outside the workspace. Previews run on the host. DSH may retain full access on resume. Check with `/permission status` and switch back to `/permission workspace-write` to restore the default per-operation approvals.
 
-```sh
-autodev --agent deepseek --unattended-task issue4 --unattended-task issue5 \
-  --unattended-preview '["go","test","./..."]' ./project
-autodev resume --unattended-task issue4 SESSION_ID
-```
-
-This covers Workers, linked reviews, capture and integration for those tasks. Previews require a separate exact argument list. This example allows `preview start --source -- go test ./...` only at a revision integrated from an authorized task. Previews run on the host and may execute project code. Use only trusted projects and commands. Arguments are visible to the Proxy, so omit secrets.
-
-Scope checks match task IDs and run records. They cannot verify the intent of a prompt. Repeat the flags on resume. Other tasks, cross-repository mutations, cleanup, acceptance and delivery records still require approval. Each unattended admission is recorded in the session notes.
+Worker and Reviewer sandboxes and repair limits remain in effect. Switch back to per-operation approval for forced cleanup and for acceptance or delivery records. These operations, remote Git and releases still require explicit authorization. `--approve-for-me` is Codex-only.
 
 ## Demo
 

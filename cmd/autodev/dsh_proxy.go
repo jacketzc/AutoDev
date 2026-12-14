@@ -19,7 +19,7 @@ var dshProxyCredentials []byte
 
 // prepareDSHProxy runs under the caller's proxy lease. The caller must only
 // accept binding.json for this generation and the live process it starts.
-func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions, bin, executable, tuiModules, credentials string, route dshRoute, scope dshScope) (*exec.Cmd, error) {
+func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions, bin, executable, tuiModules, credentials string, route dshRoute) (*exec.Cmd, error) {
 	if !identifier.MatchString(sessionID) || !identifier.MatchString(generation) || expectedID != "" && !threadID.MatchString(expectedID) {
 		return nil, fmt.Errorf("invalid DSH Proxy session, generation, or native ID")
 	}
@@ -118,7 +118,7 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 		{"insert": []map[string]any{{"id": "autodev-dsh-proxy", "name": plugin, "config": map[string]string{
 			"control": control, "generation": generation,
 			"toolsModule":  filepath.Join(modules, "@deepseek-ai/dsh-tools/lib/index.js"),
-			"instructions": instructions + scope.instructions(),
+			"instructions": instructions,
 		}}}},
 	}
 	if credentials != "" {
@@ -162,9 +162,8 @@ func prepareDSHProxy(dir, tree, sessionID, expectedID, generation, instructions,
 	}
 	grant := struct {
 		SessionID, Generation, Tree, ExpectedID, Bin string
-		Scope                                        dshScope
 		Env                                          map[string]string
-	}{sessionID, generation, tree, expectedID, bin, scope, dshProxyEnv("PATH", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "AUTODEV_CONFIG_FILE",
+	}{sessionID, generation, tree, expectedID, bin, dshProxyEnv("PATH", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "AUTODEV_CONFIG_FILE",
 		"LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "TMPDIR")}
 	if err := writeJSON(filepath.Join(control, "grant.json"), grant); err != nil {
 		return nil, err
