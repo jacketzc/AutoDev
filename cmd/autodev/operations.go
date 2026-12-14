@@ -559,6 +559,9 @@ func launchPreview(dir string, s Session, r Run, restart bool) error {
 	if err != nil {
 		return err
 	}
+	if !restart && r.Head != "" && r.Head != current {
+		return errors.New("source revision changed since preview authorization")
+	}
 	if !restart || r.WorkspaceSource {
 		r.Head = current
 	}

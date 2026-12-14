@@ -2,6 +2,8 @@
 
 ## v0.3.0-preview (unreleased / 未发布)
 
+- DSH supports per-launch task and preview authorization. Incompatible approval policies now fail with recovery instructions.
+- DSH 支持按本次启动授权任务和预览命令，审批策略不兼容时会报错并提示恢复方法。
 - Added a Windows x64 Codex preview with native process and file ownership, Windows CI and a portable ZIP. DSH remains Linux-only.
 - 新增 Windows x64 原生 Codex 预览支持、进程树管理、文件锁、Windows CI 和便携 ZIP。DSH 仍仅支持 Linux。
 

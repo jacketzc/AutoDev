@@ -21,6 +21,7 @@ type dshBinding struct {
 type dshAdmission struct {
 	Digest, Generation, NativeID, Tree string
 	Args                               []string
+	ScopeMode                          string
 	Expires                            int64
 }
 
@@ -68,7 +69,7 @@ func recoverDSHBinding(dir string, s Session, replacing bool) (Session, error) {
 	return recordProxyID(dir, binding.NativeID)
 }
 
-func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions string, control proxyProcess, lease *os.File, recoverMode bool) error {
+func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions string, control proxyProcess, lease *os.File, recoverMode bool, scope dshScope) error {
 	modules, err := nativeDSHModules(executable, c)
 	if err != nil {
 		return err
@@ -88,7 +89,7 @@ func runDSHProxy(dir string, s Session, c Config, bin, executable, instructions 
 		return errors.New("invalid saved DeepSeek Session ID; use resume --recover")
 	}
 	tree := integration(dir)
-	cmd, err := prepareDSHProxy(dir, tree, s.ID, expected, control.Token, instructions, bin, executable, modules, credentials, dshModelRoute(c))
+	cmd, err := prepareDSHProxy(dir, tree, s.ID, expected, control.Token, instructions, bin, executable, modules, credentials, dshModelRoute(c), scope)
 	if err != nil {
 		return err
 	}
@@ -239,6 +240,9 @@ func dispatchDSH(args []string) error {
 	}
 	if err := verifyProxyDir(dir, s); err != nil {
 		return err
+	}
+	if ticket.ScopeMode != "" {
+		return dispatchScoped(dir, s, ticket)
 	}
 	switch command[0] {
 	case "clean":

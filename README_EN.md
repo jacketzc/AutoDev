@@ -125,7 +125,23 @@ At first launch, choose DeepSeek Harness in the wizard and enter the absolute `$
 
 The subscription account route is the default. To use a Messages-compatible endpoint such as an internal gateway, set `provider = "deepseek-official"` together with `model` and `base_url` in the same section: both the Proxy and Headless launches enable that provider and disable the account route, while credentials still come from the `DEEPSEEK_API_KEY` reference in the DSH store named by `credentials`. See the [example config](config.example.toml).
 
-The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use official `dsh headless`. Keep the AutoDev binary, DSH launcher, TUI modules, and session state outside `/tmp`, the system temporary directory (which can be set by `TMPDIR`), and the integration worktree. Keep Git metadata outside `/tmp`. Automatic approval, visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
+The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker and Reviewer use official `dsh headless`. Keep the AutoDev binary, DSH launcher, TUI modules, and session state outside `/tmp`, the system temporary directory (which can be set by `TMPDIR`), and the integration worktree. Keep Git metadata outside `/tmp`. Visual review, desktop automation, MCP, and subagents are unavailable with this backend. [Example configuration](config.example.toml)
+
+#### Unattended DSH tasks
+
+Keep `/permission workspace-write`. **Full access is incompatible with AutoDev DSH**. It sets approval to `never`, so DSH rejects requests that require a prompt. If Shift+Tab changed the preset, run `/permission workspace-write` in the TUI and retry. If the saved policy prevents binding on resume, open a replacement thread with `autodev resume --recover ID`.
+
+Mutations require approval by default. `--approve-for-me` is Codex-only. To preauthorize tasks for one DSH launch, list their primary repository Worker IDs and use the same IDs in your request.
+
+```sh
+autodev --agent deepseek --unattended-task issue4 --unattended-task issue5 \
+  --unattended-preview '["go","test","./..."]' ./project
+autodev resume --unattended-task issue4 SESSION_ID
+```
+
+This covers Workers, linked reviews, capture and integration for those tasks. Previews require a separate exact argument list. This example allows `preview start --source -- go test ./...` only at a revision integrated from an authorized task. Previews run on the host and may execute project code. Use only trusted projects and commands. Arguments are visible to the Proxy, so omit secrets.
+
+Scope checks match task IDs and run records. They cannot verify the intent of a prompt. Repeat the flags on resume. Other tasks, cross-repository mutations, cleanup, acceptance and delivery records still require approval. Each unattended admission is recorded in the session notes.
 
 ## Demo
 
