@@ -517,7 +517,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     git("worktree","unlock",str(draft))
     state=(sessions/cleanup/"state.json").read_bytes()
     assert {entry["Task"] for entry in cli("forceclean",session=cleanup) if entry["Outcome"]=="removed"}=={"active","unfinished"}
-    assert not draft.exists() and str(draft) not in git("worktree","list","--porcelain")
+    assert not draft.exists() and draft.as_posix() not in git("worktree","list","--porcelain")
     assert git("rev-parse",branch)==finished["Result"]["Head"]
     assert (sessions/cleanup/"state.json").read_bytes()==state
     assert wait(cleanup,unfinished)==finished
@@ -812,7 +812,7 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     env["AUTODEV_TEST_START_DIR"] = "absent"
     invoke("resume", first, cwd=moved)
     env.pop("AUTODEV_TEST_START_DIR")
-    assert git("rev-parse","--show-toplevel",cwd=tree)==str(tree)
+    assert git("rev-parse","--show-toplevel",cwd=tree)==tree.as_posix()
     assert any(entry["ID"] == repo_id and entry["Head"] == combined
                for entry in cli("repo", "list", cwd=moved, session=first))
     assert (other/"README").read_text() == "second repository draft\n"
