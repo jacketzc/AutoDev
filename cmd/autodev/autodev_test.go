@@ -329,3 +329,48 @@ func TestRecoverDurableDSHBinding(t *testing.T) {
 		t.Fatalf("unreadable controller discarded exact saved binding: %+v, %v", recovered, err)
 	}
 }
+
+// TestDSHGatewayRouteConfig pins the user-level DSH route settings and their
+// validation, so a gateway deployment cannot silently fall back to the
+// subscription account provider.
+func TestDSHGatewayRouteConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(configPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(configPath(), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[agents.deepseek]\nprovider = 'deepseek-official'\nmodel = 'deepseek-flash'\nbase_url = 'https://gateway.example/v1'\n")
+	c, _, err := loadConfig(root, "")
+	if err != nil || c.Agents.DeepSeek.Provider != dshOfficialProvider || c.Agents.DeepSeek.Model != "deepseek-flash" ||
+		c.Agents.DeepSeek.BaseURL != "https://gateway.example/v1" {
+		t.Fatalf("gateway route: %+v %v", c.Agents.DeepSeek, err)
+	}
+	if route := dshModelRoute(c); route.Provider != dshOfficialProvider || route.Model != "deepseek-flash" || route.BaseURL != "https://gateway.example/v1" {
+		t.Fatalf("route: %+v", route)
+	}
+	for _, contents := range []string{
+		"[agents.deepseek]\nprovider = 'deepseek-personal'\n",
+		"[agents.deepseek]\nbase_url = 'https://gateway.example/v1?tenant=1'\n",
+		"[agents.deepseek]\nmodel = 'not a model id'\n",
+		"[agents.deepseek]\nbase_url = 'https://gateway.example/v1'\n",
+		"[agents.deepseek]\nprovider = 'deepseek-account'\nbase_url = 'https://gateway.example/v1'\n",
+	} {
+		write(contents)
+		if _, _, err := loadConfig(root, ""); err == nil {
+			t.Fatalf("invalid route accepted: %q", contents)
+		}
+	}
+}
+
+func TestDSHRouteDefaults(t *testing.T) {
+	route := dshModelRoute(defaultConfig())
+	if route.Provider != dshAccountProvider || route.Model != dshProfileDefaultModel || route.BaseURL != "" {
+		t.Fatalf("default route: %+v", route)
+	}
+}

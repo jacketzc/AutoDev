@@ -1,5 +1,10 @@
 # Changelog / 更新记录
 
+## v0.2.1.2
+
+- DSH 后端可选择模型提供方路由：`[agents.deepseek]` 新增 `provider`、`model`、`base_url`，Proxy 与 Headless 均按同一路由启动。设置 `provider = "deepseek-official"` 与 `base_url` 后走 Messages 兼容端点（如公司网关），不再要求订阅账号登录；默认仍为 `deepseek-account`。
+- The DSH backend can select its model provider route: `[agents.deepseek]` gains `provider`, `model`, and `base_url`, applied to both the Proxy and Headless launches. `provider = "deepseek-official"` with a `base_url` uses a Messages-compatible endpoint (for example an internal gateway) without a subscription sign-in; `deepseek-account` remains the default.
+
 ## v0.2.1.1
 
 - 首次从终端新建会话时可配置默认 Agent、共享并发上限和受支持的高级选项。向导检查 Agent 依赖，并在用户确认后原子创建用户配置。
