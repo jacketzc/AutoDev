@@ -15,6 +15,8 @@ import (
 const dshVersion = "0.2.2-rc.5"
 const dshTUIVersion = "0.20.2"
 
+var errDSHUnsupported = errors.New("DeepSeek Harness (DSH) unavailable on Windows; use Codex")
+
 func validAgent(agent string) bool {
 	return agent == codexAgent || agent == dshAgent
 }
@@ -36,14 +38,17 @@ func lookupAgentExecutable(agent string, c Config) (string, error) {
 	case codexAgent:
 		name = c.Agents.Codex.Executable
 	case dshAgent:
+		if !supportsDSH {
+			return "", errDSHUnsupported
+		}
 		name = c.Agents.DeepSeek.Executable
 	default:
 		return "", fmt.Errorf("unknown agent %q (choose codex or deepseek)", agent)
 	}
-	if name == "" || (!filepath.IsAbs(name) && strings.ContainsRune(name, filepath.Separator)) {
+	if name == "" || (!filepath.IsAbs(name) && (strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') || filepath.VolumeName(name) != "")) {
 		return "", fmt.Errorf("%s executable must be a program name or absolute path", agent)
 	}
-	path, err := exec.LookPath(name)
+	path, err := agentPath(name)
 	if err != nil {
 		return "", fmt.Errorf("%s executable %q: %w", agent, name, err)
 	}

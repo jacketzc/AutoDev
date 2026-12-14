@@ -22,11 +22,15 @@ func git(dir string, args ...string) (string, error) {
 		}
 	}
 	cmd.Env = append(cmd.Env, "LC_ALL=C")
-	out, err := cmd.CombinedOutput()
+	out, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			out = append(out, exit.Stderr...)
+		}
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
-	return strings.TrimSuffix(string(out), "\n"), nil
+	return strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r"), nil
 }
 
 // launchProject permits Git's ordinary discovery miss on an accessible
@@ -245,7 +249,7 @@ func relocate(dir string, s Session, path string) error {
 	}
 	found := false
 	for _, line := range strings.Split(list, "\x00") {
-		if line == "worktree "+integration(dir) {
+		if line == "worktree "+filepath.ToSlash(integration(dir)) {
 			found = true
 			break
 		}

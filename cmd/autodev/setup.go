@@ -18,12 +18,11 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"golang.org/x/sys/unix"
 )
 
 func firstRunConfig(project, explicit, selected string) (bool, error) {
 	for _, stream := range []*os.File{os.Stdin, os.Stderr} {
-		if _, err := unix.IoctlGetTermios(int(stream.Fd()), unix.TCGETS); err != nil {
+		if !terminal(stream) {
 			return true, nil
 		}
 	}
@@ -140,10 +139,6 @@ func runSetup(path string, input io.Reader, output io.Writer, project, explicit,
 	return start, nil
 }
 
-func renameNewConfig(temp, path string) error {
-	return unix.Renameat2(unix.AT_FDCWD, temp, unix.AT_FDCWD, path, unix.RENAME_NOREPLACE)
-}
-
 func saveSetupConfig(path string, data []byte, rename func(string, string) error) error {
 	// Keep SIGINT at its default during prompts. During publication, allow
 	// the writer to remove the temporary file and stop before launching.
@@ -177,8 +172,13 @@ func (p setupPrompt) configure(project, explicit, selected string) (Config, bool
 	c := defaultConfig()
 	start := true
 	agents := []string{codexAgent, dshAgent}
+	choices := []string{"OpenAI Codex", "DeepSeek Harness"}
+	if runtime.GOOS == "windows" {
+		agents = agents[:1]
+		choices = choices[:1]
+	}
 	for {
-		agent, err := p.choose("default_agent", slices.Index(agents, c.DefaultAgent)+1, "OpenAI Codex", "DeepSeek Harness")
+		agent, err := p.choose("default_agent", slices.Index(agents, c.DefaultAgent)+1, choices...)
 		if err != nil {
 			return c, false, err
 		}

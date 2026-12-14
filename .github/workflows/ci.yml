@@ -25,3 +25,38 @@ jobs:
           mkdir -p dist
           GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o dist/autodev ./cmd/autodev
           python3 tests/smoke.py ./dist/autodev
+
+  windows-amd64:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: go build -trimpath -buildvcs=false -o dist/autodev.exe ./cmd/autodev
+      - run: go vet ./...
+      - run: go test -v ./...
+      - name: Native CLI and simulated Codex workflow
+        run: |
+          ./dist/autodev.exe --version
+          ./dist/autodev.exe --help
+          python tests/smoke.py ./dist/autodev.exe
+      - name: Official Codex protocol without authentication
+        if: ${{ !cancelled() }}
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund @openai/codex@0.174.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CODEX_HOME = "$env:RUNNER_TEMP/codex-home"
+          New-Item -ItemType Directory $env:CODEX_HOME
+          $env:AUTODEV_TEST_CODEX = "$env:RUNNER_TEMP/cli/node_modules/.bin/codex.cmd"
+          go test -v -run '^TestOfficialCodex$' ./cmd/autodev

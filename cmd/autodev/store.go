@@ -15,10 +15,9 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"golang.org/x/sys/unix"
 )
 
-const version = "0.2.1.1"
+const version = "0.3.0-preview"
 
 const (
 	codexAgent = "codex"
@@ -117,14 +116,6 @@ type Result struct {
 	Issue                   string
 	Stopped                 bool
 	Finished                time.Time
-}
-
-func xdg(key, fallback string) string {
-	if dir := os.Getenv(key); filepath.IsAbs(dir) {
-		return filepath.Join(dir, "autodev")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, fallback, "autodev")
 }
 
 func configPath() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "config.toml") }
@@ -227,7 +218,7 @@ func readJSON(path string, into any) error {
 }
 
 func atomicFile(path string, data []byte) error {
-	return publishFile(path, data, os.Rename)
+	return publishFile(path, data, replaceFile)
 }
 
 func publishFile(path string, data []byte, publish func(string, string) error) error {
@@ -250,14 +241,8 @@ func publishFile(path string, data []byte, publish func(string, string) error) e
 	if err := publish(f.Name(), path); err != nil {
 		return err
 	}
-	parent, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
+	return syncParent(dir)
 }
-
 func writeJSON(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -326,32 +311,6 @@ func saveSession(dir string, s Session) error {
 }
 
 var errBusy = errors.New("resource_busy")
-
-func lock(path string, wait bool) (*os.File, error) {
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	mode := unix.LOCK_EX
-	if !wait {
-		mode |= unix.LOCK_NB
-	}
-	for {
-		err = unix.Flock(fd, mode)
-		if err != unix.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		f.Close()
-		if err == unix.EWOULDBLOCK {
-			return nil, errBusy
-		}
-		return nil, err
-	}
-	return f, nil
-}
 
 func withState(dir string, update func() error) error {
 	f, err := lock(filepath.Join(dir, "state.lock"), true)

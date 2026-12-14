@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 //go:embed dsh_proxy/proxy.mjs
@@ -206,20 +204,6 @@ func checkDSHProxyModules(modules string) error {
 func dshProxyContains(root, path string) bool {
 	inside, err := filepath.Rel(root, path)
 	return err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(os.PathSeparator))
-}
-
-func dshProxyPrivateDir(path string) error {
-	if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
-		return err
-	}
-	var stat unix.Stat_t
-	if err := unix.Lstat(path, &stat); err != nil {
-		return err
-	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Mode&0777 != 0700 || stat.Uid != uint32(os.Getuid()) {
-		return fmt.Errorf("DSH Proxy requires a private directory at %s", path)
-	}
-	return nil
 }
 
 func dshProxyLinkModules(profile, modules string) error {

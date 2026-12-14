@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -11,6 +13,8 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func makeFIFO(t *testing.T, path string, mode uint32) error { return unix.Mkfifo(path, mode) }
 
 func TestSetupSavesConfig(t *testing.T) {
 	root := t.TempDir()
