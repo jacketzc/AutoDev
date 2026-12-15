@@ -39,8 +39,9 @@ Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
 const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   repo add PATH
   repo list
-  agent start worker --task NAME --prompt TEXT [--base COMMIT] [--fix | --remedy REASON] [--model NAME] [--effort LEVEL]
-  agent start reviewer --for WORKER_RUN --prompt TEXT [--image FILE] [--model NAME] [--effort LEVEL]
+  agent models                     list Codex models and supported effort levels
+  agent start worker --task NAME --prompt TEXT [--base COMMIT] [--fix | --remedy REASON] --model NAME --effort LEVEL
+  agent start reviewer --for WORKER_RUN --prompt TEXT [--image FILE] --model NAME --effort LEVEL
   agent resume WORKER_RUN --prompt TEXT [--fix | --remedy REASON] [--model NAME] [--effort LEVEL]
   agent resume REVIEWER_RUN --prompt TEXT [--for CORRECTED_WORKER_RUN] [--model NAME] [--effort LEVEL]
   agent status [RUN]
@@ -66,15 +67,17 @@ When the session has no initial repository or has multiple repositories, specify
 --repo ID_OR_PATH for a new Worker, standalone review, preview start, or --commit
 record whose task or run does not identify a repository. The initial repository is primary.
 Use --file FILE instead of --prompt to read an ordinary task file.
-On start, omitted --model uses the native Codex default or the AutoDev DSH profile default (` + dshProfileDefaultModel + `).
-Omitted --effort uses the backend default on start. Resume inherits omitted settings.
+For each Proxy start, choose both settings by implementation difficulty or review risk.
+Honor user overrides. Use --backend-defaults only for omitted settings explicitly left
+at default or unavailable after checking. Manual starts retain backend defaults for
+omitted settings. Resume inherits omitted settings; reassess for fixes and re-reviews.
 Status lists active runs and the latest handoff per task and role. Use status RUN or result RUN for full details and logs.
 ResumeRun points to an earlier resumable run when the latest handoff has no native ID.
 Find older run IDs under executions in autodev status SESSION_ID.
 Resume inactive Workers with their original run request, or start a replacement with that request and the same --task.
 Use --fix or --remedy only for code defects.
 For a review retry on the same target, omit --for. For standalone integration review use
-  agent start reviewer --head COMMIT --base COMMIT --prompt TEXT [--model NAME] [--effort LEVEL]
+  agent start reviewer --head COMMIT --base COMMIT --prompt TEXT --model NAME --effort LEVEL
 Use your native approval mechanism when an operation needs access outside the
 current Codex sandbox. Never start approval-dependent operations from a Worker.`
 
@@ -513,7 +516,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 		return err
 	}
 	defer revokeDesktop(dir, control.Token)
-	instructions := proxyInstructions(s.Agent)
+	instructions := proxyInstructions(s.Agent, c)
 	if s.Project.Common == "" {
 		instructions += fmt.Sprintf("\nThe user started AutoDev in %q. Resolve user-supplied relative paths against that directory and pass absolute paths to managed commands.", s.StartDir)
 		instructions += "\nThe Proxy working directory is a plain session directory. Use repo add to associate authorized Git repositories and specify --repo for Git work when the task or run does not already identify the repository."

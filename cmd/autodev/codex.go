@@ -24,7 +24,11 @@ Identify the target repository before modifying sources. Use repo add for an aut
 
 Handle cleanup directly without Workers or Reviewers. Prefer autodev clean. Use native Shell, Git, or build tools for temporary contents clearly created by this development session. Keep contents with uncertain ownership or remaining value. Run forceclean only when Human explicitly requests forced cleanup. Return a brief outcome in this thread.
 
-Honor user model and effort settings. Use confirmed options suited to the task, leave defaults in place when unsure, and inherit omitted settings on resume. Tell the user if an explicit setting cannot be confirmed.
+Choose --model and --effort explicitly for each Worker and Reviewer start. Honor each user-specified setting independently and choose any unspecified one yourself. Report unsupported user choices instead of silently substituting. Assess implementation difficulty for a Worker and the actual diff, failure modes and verification gaps for a Reviewer, including standalone reviews. Do not copy your own settings or the Worker's by habit.
+- Reserve a fast model with low effort for straightforward, low-risk changes or checks.
+- Use a general coding model with medium effort where supported for typical features, debugging and substantive reviews.
+- Choose a stronger reasoning model with high or higher supported effort for ambiguous, cross-cutting or high-risk work such as concurrency, data migrations, or repeated failed fixes. A small diff can still be high risk.
+On resume, inherit suitable settings by omission. Reassess repairs and re-reviews as new evidence arrives and override settings when warranted. Use --backend-defaults on start only for settings the user wants left at default or you cannot verify after checking available options. Still pass any known setting.
 
 Use agent wait, status and result to locate the exact version, native handoff and logs. Verify claims against actual evidence. Consult the original output when summaries are missing. Use targeted diff and log reads first.
 
@@ -36,13 +40,19 @@ After a runtime or format fault, confirm the run is inactive and check native id
 
 Integrate incrementally and verify cross-task changes together. Run project checks and retain full logs, exit status, failures and gaps. For artifact checks, record the source commit, artifact path and digest, and test evidence. Keep the acceptance candidate stable. Record acceptance and delivery separately for the exact scope and version when explicitly authorized.`
 
-const codexProxyTools = `Use the executable in AUTODEV_BIN (PowerShell: & "$env:AUTODEV_BIN" tools, CMD: "%AUTODEV_BIN%" tools, POSIX: "$AUTODEV_BIN" tools) for worktree and slot coordination. Request native approval for the exact start or resume command if Codex state is read-only. If a Worker cannot commit, inspect its changes and use agent capture RUN --commit-message MESSAGE -- PATHS with native approval for explicit files. Use authorized desktop tools for real desktop automation.`
+const codexProxyTools = `Before delegating, run agent models once to check the Codex catalog and supported effort levels. Choose by model description and task, even when the default is available. If the catalog is unavailable, use other confirmed settings only.
+Use the executable in AUTODEV_BIN (PowerShell: & "$env:AUTODEV_BIN" tools, CMD: "%AUTODEV_BIN%" tools, POSIX: "$AUTODEV_BIN" tools) for worktree and slot coordination. Request native approval for the exact start or resume command if Codex state is read-only. If a Worker cannot commit, inspect its changes and use agent capture RUN --commit-message MESSAGE -- PATHS with native approval for explicit files. Use authorized desktop tools for real desktop automation.`
 
-func proxyInstructions(agent string) string {
+func proxyInstructions(agent string, c Config) string {
 	if agent == codexAgent {
 		return commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools
 	}
-	return commonPrompt + "\n" + proxyRole + `
+	route := dshModelRoute(c)
+	options := fmt.Sprintf("DSH uses provider %s with configured model %s. Use only models supported by this route. DSH effort levels are off, low, high and max. Use high for substantive work.", route.Provider, route.Model)
+	if route.Provider == dshAccountProvider {
+		options += " Consider deepseek-v4-flash for routine tasks and deepseek-v4-pro for difficult ones when available on this account."
+	}
+	return commonPrompt + "\n" + proxyRole + "\n" + options + `
 Use autodev_managed with one AutoDev command as separate argument tokens. Call {"args":["help"]} for examples. Use inline --prompt. Follow the live DSH permission preset. In danger-full-access, work autonomously from the task brief. Choose task IDs, start Workers and independent Reviewers, handle repairs, integrate and verify without asking for routine approvals. Stay within the authorized scope. Full access does not authorize forced cleanup, acceptance, delivery, remote Git or releases. If a Worker cannot commit, inspect its changes and use agent capture RUN --commit-message MESSAGE -- PATHS for explicit files. DSH has no visual review, desktop automation, native subagents or Codex approval reviewer.`
 }
 
@@ -297,7 +307,9 @@ type rpcResponse struct {
 	Error  *struct{ Message string } `json:"error"`
 }
 
-func openProxyThread(executable, tree, session string, configArgs []string, instructions string) (string, error) {
+type codexCall func(method string, params, result any) error
+
+func withCodexServer(executable, tree string, configArgs []string, run func(codexCall) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	args := append([]string{"app-server", "--stdio"}, configArgs...)
@@ -306,22 +318,24 @@ func openProxyThread(executable, tree, session string, configArgs []string, inst
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return "", err
+		return err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		in.Close()
-		return "", err
+		return err
 	}
 	if err = cmd.Start(); err != nil {
 		in.Close()
 		out.Close()
-		return "", err
+		return err
 	}
 	defer func() { in.Close(); out.Close(); cmd.Wait() }()
 	encoder := json.NewEncoder(in)
 	decoder := json.NewDecoder(out)
-	call := func(id int, method string, params any, result any) error {
+	var id int
+	call := func(method string, params, result any) error {
+		id++
 		if err := encoder.Encode(map[string]any{"id": id, "method": method, "params": params}); err != nil {
 			return err
 		}
@@ -342,25 +356,90 @@ func openProxyThread(executable, tree, session string, configArgs []string, inst
 			return json.Unmarshal(r.Result, result)
 		}
 	}
-	if err := call(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "autodev", "version": version}}, nil); err != nil {
-		return "", err
+	if err := call("initialize", map[string]any{"clientInfo": map[string]string{"name": "autodev", "version": version}}, nil); err != nil {
+		return err
 	}
 	if err := encoder.Encode(map[string]string{"method": "initialized"}); err != nil {
-		return "", err
+		return err
 	}
-	var started struct{ Thread struct{ ID, Cwd string } }
-	params := map[string]any{"cwd": tree, "developerInstructions": instructions, "threadSource": "cli"}
-	if err := call(2, "thread/start", params, &started); err != nil {
-		return "", err
-	}
-	id := started.Thread.ID
-	if !threadID.MatchString(id) || !sameTreePath(started.Thread.Cwd, tree) {
-		return "", errors.New("Codex returned an unexpected thread ID or working directory")
-	}
-	if err := call(3, "thread/name/set", map[string]string{"threadId": id, "name": "AutoDev " + session}, nil); err != nil {
+	return run(call)
+}
+
+func openProxyThread(executable, tree, session string, configArgs []string, instructions string) (string, error) {
+	var id string
+	err := withCodexServer(executable, tree, configArgs, func(call codexCall) error {
+		var started struct{ Thread struct{ ID, Cwd string } }
+		params := map[string]any{"cwd": tree, "developerInstructions": instructions, "threadSource": "cli"}
+		if err := call("thread/start", params, &started); err != nil {
+			return err
+		}
+		id = started.Thread.ID
+		if !threadID.MatchString(id) || !sameTreePath(started.Thread.Cwd, tree) {
+			return errors.New("Codex returned an unexpected thread ID or working directory")
+		}
+		return call("thread/name/set", map[string]string{"threadId": id, "name": "AutoDev " + session}, nil)
+	})
+	if err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+type codexModel struct {
+	Model       string   `json:"model"`
+	Description string   `json:"description"`
+	Efforts     []string `json:"efforts"`
+}
+
+func listCodexModels(executable, tree string) error {
+	return withCodexServer(executable, tree, nil, func(call codexCall) error {
+		models, err := codexModels(call)
+		if err != nil {
+			return err
+		}
+		return emit(models)
+	})
+}
+
+func codexModels(call codexCall) ([]codexModel, error) {
+	var models []codexModel
+	params := map[string]string{}
+	for {
+		var page struct {
+			Data []struct {
+				Model, Description        string
+				Hidden                    bool
+				SupportedReasoningEfforts []struct{ ReasoningEffort string }
+			}
+			NextCursor string
+		}
+		if err := call("model/list", params, &page); err != nil {
+			return nil, err
+		}
+		for _, entry := range page.Data {
+			if entry.Hidden || entry.Model == "" {
+				continue
+			}
+			m := codexModel{Model: entry.Model, Description: entry.Description}
+			for _, level := range entry.SupportedReasoningEfforts {
+				if level.ReasoningEffort != "" {
+					m.Efforts = append(m.Efforts, level.ReasoningEffort)
+				}
+			}
+			models = append(models, m)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		if page.NextCursor == params["cursor"] {
+			return nil, errors.New("Codex model/list repeated its cursor")
+		}
+		params["cursor"] = page.NextCursor
+	}
+	if len(models) == 0 {
+		return nil, errors.New("Codex returned no visible models")
+	}
+	return models, nil
 }
 
 func copyPrompt(path string) (string, error) {

@@ -18,10 +18,11 @@ const commands = {
 
 const help = `Pass each CLI argument as a separate string. Use run IDs from actual tool responses.
 List session repositories: ["repo","list"]. Attach an authorized repository: ["repo","add","PATH"]. When the session has no initial repository or has multiple repositories, specify --repo ID_OR_PATH for a new Worker, standalone review, preview start, or --commit record when a task or run does not identify the repository. The initial repository, when present, is primary.
-Start implementation: ["agent","start","worker","--task","feature","--prompt","Implement the feature and run its tests."]
+Choose --model and --effort separately for each start using the configured route, user choices and task risk. Resume inherits omitted settings. Use --backend-defaults on start only for requested defaults or unverifiable options.
+Start implementation: ["agent","start","worker","--task","feature","--model","MODEL","--effort","LEVEL","--prompt","Implement the feature and run its tests."]
 Wait and inspect: ["agent","wait","--timeout","60s","WORKER_RUN"]. Use ["agent","status"] for active runs and latest handoffs. ResumeRun points to an earlier resumable run. Use ["agent","result","WORKER_RUN"] for full details and logs. The local CLI command autodev status SESSION_ID lists older run IDs under executions.
 If Git writes are refused, inspect the worktree and hand off explicit paths: ["agent","capture","WORKER_RUN","--commit-message","Implement feature","--","path/to/file"].
-Review the exact result: ["agent","start","reviewer","--for","WORKER_RUN","--prompt","Review the requirement and the exact change."]
+Review the exact result: ["agent","start","reviewer","--for","WORKER_RUN","--model","MODEL","--effort","LEVEL","--prompt","Review the requirement and the exact change."]
 Repair and re-review: ["agent","resume","WORKER_RUN","--fix","--prompt","Current defect and related regression evidence"] and ["agent","resume","REVIEWER_RUN","--for","CORRECTED_WORKER_RUN","--prompt","Open findings and relevant evidence"].
 For an inactive runtime interruption, resume with the same Worker request and omit --fix and --remedy.
 Integrate: ["git","integrate","--from","WORKER_RUN","--review","REVIEWER_RUN"].
@@ -151,7 +152,7 @@ export async function apply(ctx, config) {
 
   const definition = defineTool({
     name: toolName,
-    description: 'Coordinate independent development and review in AutoDev. For a complete feature, new application, or complex refactor, start a Worker and review the exact result before integration. Simple low-risk edits can be done directly. Call with args ["help"] for syntax. Start a Worker with ["agent","start","worker","--task","NAME","--prompt","TASK"].',
+    description: 'Coordinate independent development and review in AutoDev. For a complete feature, new application, or complex refactor, start a Worker and review the exact result before integration. Simple low-risk edits can be done directly. Call with args ["help"] for syntax. Choose --model and --effort for each Worker and Reviewer by task difficulty and risk.',
     parameters: {
       args: { type: 'array', required: true, items: { type: 'string' }, description: 'One CLI argument per array entry, starting with the AutoDev command. Do not include an executable.' },
     },

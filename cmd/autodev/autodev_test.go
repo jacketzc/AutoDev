@@ -376,3 +376,32 @@ func TestDSHRouteDefaults(t *testing.T) {
 		t.Fatalf("default route: %+v", route)
 	}
 }
+
+func TestProxyDelegationSettings(t *testing.T) {
+	var c Config
+	c.Agents.DeepSeek.Provider = dshOfficialProvider
+	c.Agents.DeepSeek.Model = "gateway-model"
+	for _, backend := range []string{codexAgent, dshAgent} {
+		instructions := proxyInstructions(backend, c)
+		for _, term := range []string{"--model", "--effort", "low", "medium", "high", "Reviewer", "--backend-defaults"} {
+			if !strings.Contains(instructions, term) {
+				t.Errorf("%s instructions missing %q", backend, term)
+			}
+		}
+		if backend == codexAgent && !strings.Contains(instructions, "agent models") {
+			t.Error("missing Codex model discovery")
+		}
+		if backend == dshAgent && (!strings.Contains(instructions, "gateway-model") ||
+			strings.Contains(instructions, "deepseek-v4-pro") || strings.Contains(instructions, "agent models")) {
+			t.Error("DSH instructions do not respect the configured gateway")
+		}
+	}
+	// DSH runs through native admission without AUTODEV_ROLE.
+	t.Setenv("AUTODEV_ROLE", "")
+	for _, role := range []string{"worker", "reviewer"} {
+		err := agents(t.TempDir(), Session{Agent: dshAgent}, []string{"start", role, "--prompt", "test"})
+		if err == nil || !strings.Contains(err.Error(), "--effort") {
+			t.Errorf("unchecked DSH %s start: %v", role, err)
+		}
+	}
+}

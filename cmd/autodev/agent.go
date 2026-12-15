@@ -29,7 +29,7 @@ func exactly(args []string, n int) error {
 type agentOptions struct {
 	task, prompt, file, base, head, from, model, effort, remedy, image string
 	repo                                                               string
-	fix                                                                bool
+	fix, backendDefaults                                               bool
 }
 
 func agentFlags(args []string) (agentOptions, error) {
@@ -45,6 +45,7 @@ func agentFlags(args []string) (agentOptions, error) {
 	f.StringVar(&a.from, "for", "", "")
 	f.StringVar(&a.model, "model", "", "")
 	f.StringVar(&a.effort, "effort", "", "")
+	f.BoolVar(&a.backendDefaults, "backend-defaults", false, "")
 	f.BoolVar(&a.fix, "fix", false, "")
 	f.StringVar(&a.remedy, "remedy", "", "")
 	if err := f.Parse(args); err != nil {
@@ -80,6 +81,22 @@ func agents(dir string, s Session, args []string) error {
 		return errors.New("see autodev tools")
 	}
 	switch args[0] {
+	case "models":
+		if err := exactly(args[1:], 0); err != nil {
+			return err
+		}
+		if s.Agent != codexAgent {
+			return errors.New("agent models requires Codex")
+		}
+		c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
+		if err != nil {
+			return err
+		}
+		executable, err := executableFor(s.Agent, c)
+		if err != nil {
+			return err
+		}
+		return listCodexModels(executable, integration(dir))
 	case "start", "resume":
 		if len(args) < 2 {
 			return errors.New("provide a role or execution ID")
@@ -87,6 +104,13 @@ func agents(dir string, s Session, args []string) error {
 		o, err := agentFlags(args[2:])
 		if err != nil {
 			return err
+		}
+		if args[0] == "resume" && o.backendDefaults {
+			return errors.New("resume inherits omitted settings; --backend-defaults is for start only")
+		}
+		if args[0] == "start" && (s.Agent == dshAgent || os.Getenv("AUTODEV_ROLE") == "proxy") &&
+			!o.backendDefaults && (strings.TrimSpace(o.model) == "" || strings.TrimSpace(o.effort) == "") {
+			return errors.New("choose --model and --effort for this implementation or review by difficulty and risk (Codex: agent models); use --backend-defaults only for requested defaults or unverifiable settings")
 		}
 		return startAgent(dir, s, args[0], args[1], o)
 	case "status", "result":

@@ -249,7 +249,7 @@ Worker 返工上限按逻辑任务累计。非零常规轮次用完后，可用�
 
 内置默认值为 3 个并行 Worker、2 个并行 Reviewer、每个 Worker 0 个原生子 Agent（可显式配置启用）、每个任务 2 轮常规返工，默认允许视觉审查并采用临时桌面授权。配置依次由内置默认值、用户文件、项目根目录的 `.autodev.toml` 和 `AUTODEV_CONFIG_FILE` 指定的文件覆盖。项目和单次调用只能收紧用户级 Worker、Reviewer 并发上限。Linux 配置及数据使用 XDG 目录，默认路径为 `~/.config/autodev/config.toml` 和 `~/.local/share/autodev/sessions/`。 [配置示例](config.example.toml)
 
-Codex 后端沿用 Codex 的登录状态、原生沙盒、审批和 Hook 信任。Proxy 可为 Worker 和 Reviewer 指定模型及思考强度，新任务在省略参数时使用 Codex 默认值，恢复时沿用对应的先前设置。Worker 因原生权限无法提交时，Proxy 可检查后通过原生审批提交明确列出的文件。
+Codex 后端沿用 Codex 的登录状态、原生沙盒、审批和 Hook 信任。Proxy 根据实现难度为 Worker 选择模型和思考强度，并根据实际改动和回归风险为 Reviewer 单独选择。你指定的模型或强度优先，未指定的部分由 Proxy 判断。恢复时沿用仍合适的设置，返工和复审时重新评估。Worker 因原生权限无法提交时，Proxy 可检查后通过原生审批提交明确列出的文件。
 
 Proxy 使用目标项目自己的命令启动本地候选。桌面自动化遵循项目要求和开发者授权，并在同一系统用户下互斥。提供给 Codex 的截图可能发送给模型服务。开发者对具体范围和版本的认可以及正式 Git 交付授权分别记录，远程操作和正式发布需要明确授权。 [使用与实现](docs/BEHAVIOR.md)
 

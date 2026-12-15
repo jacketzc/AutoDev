@@ -20,6 +20,15 @@ if args[0] == "app-server":
         if "id" not in request:
             continue
         out = {}
+        if method == "model/list":
+            if request["params"].get("cursor") == "next":
+                out = {"data": [{"model":"strong","description":"Complex tasks",
+                                 "supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}
+            else:
+                out = {"data": [{"model":"hidden","hidden":True},
+                                {"model":"general","description":"Everyday coding",
+                                 "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}],
+                       "nextCursor":"next"}
         if method == "thread/start":
             out = {"thread": {"id": str(uuid.uuid4()), "cwd": request["params"]["cwd"]}}
         emit({"id": request["id"], "result": out})

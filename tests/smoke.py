@@ -160,8 +160,14 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
             reviewing.append((session,hold))
         error=invoke("agent","start","reviewer","--head","HEAD","--base","HEAD","--prompt","HOLD",session=third,ok=False)
         assert "reviewer_slots_busy" in error,error
-        fault=start(third,"runtime-error","FAIL_RUNTIME")
-        failed=wait(third,fault)["Result"]
+        env["AUTODEV_ROLE"]="proxy"
+        try:
+            fault=start(third,"runtime-error","FAIL_RUNTIME","--backend-defaults","--effort","high")
+        finally:
+            env.pop("AUTODEV_ROLE")
+        fallback=wait(third,fault)
+        assert "-m" not in fallback["Args"] and 'model_reasoning_effort="high"' in fallback["Args"]
+        failed=fallback["Result"]
         assert failed["Exit"]==4 and failed["Turn"]=="turn.failed"
         follow=start(third,"runtime-recovered","WORKS")
         assert wait(third,follow)["Result"]["Exit"]==0
@@ -440,13 +446,37 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     finally:
         env.pop("AUTODEV_CONFIG_FILE")
 
-    worker=start(first,"feature","INCORRECT")
-    assert wait(first,worker)["Result"]["Turn"]=="turn.completed"
-    bad=cli("agent","start","reviewer","--for",worker,"--prompt","KNOWN_DEFECT",session=first)["id"]
-    assert wait(first,bad)["Result"]["Review"]["Verdict"]=="CHANGES_REQUIRED"
-    assert "unresolved" in invoke("git","integrate","--from",worker,"--reason","attempt",session=first,ok=False)
-    same_head=cli("agent","resume",bad,"--prompt","second opinion",session=first)["id"]
-    assert wait(first,same_head)["Result"]["Review"]["Verdict"]=="PASS"
+    # Managed starts require independent choices, even with only one override.
+    env["AUTODEV_ROLE"]="proxy"
+    try:
+        assert cli("agent","models",session=first)==[
+            {"model":"general","description":"Everyday coding","efforts":["low","medium"]},
+            {"model":"strong","description":"Complex tasks","efforts":["high"]}]
+        for args in [("worker","--task","feature"),
+                     ("reviewer","--head","HEAD","--base","HEAD","--effort","high")]:
+            error=invoke("agent","start",*args,"--prompt","test",session=first,ok=False)
+            assert "--model" in error and "--effort" in error,error
+        worker=start(first,"feature","INCORRECT","--model","general","--effort","medium")
+        implementation=wait(first,worker)
+        assert implementation["Result"]["Turn"]=="turn.completed"
+        assert implementation["Args"][implementation["Args"].index("-m")+1]=="general"
+        assert 'model_reasoning_effort="medium"' in implementation["Args"]
+        error=invoke("agent","start","reviewer","--for",worker,"--model","strong",
+                     "--prompt","review",session=first,ok=False)
+        assert "--effort" in error,error
+        bad=cli("agent","start","reviewer","--for",worker,"--model","strong","--effort","high",
+                "--prompt","KNOWN_DEFECT",session=first)["id"]
+        review=wait(first,bad)
+        assert review["Result"]["Review"]["Verdict"]=="CHANGES_REQUIRED"
+        assert review["Args"][review["Args"].index("-m")+1]=="strong"
+        assert 'model_reasoning_effort="high"' in review["Args"]
+        assert "unresolved" in invoke("git","integrate","--from",worker,"--reason","attempt",session=first,ok=False)
+        same_head=cli("agent","resume",bad,"--prompt","second opinion",session=first)["id"]
+        repeated=wait(first,same_head)
+        assert repeated["Result"]["Review"]["Verdict"]=="PASS"
+        assert (repeated["Model"],repeated["Effort"])==("strong","high")
+    finally:
+        env.pop("AUTODEV_ROLE")
     assert bad in invoke("git","integrate","--from",worker,"--review",same_head,session=first,ok=False)
     fixed=cli("agent","resume",worker,"--fix","--prompt","CORRECT",session=first)["id"]
     observed=wait(first,fixed)

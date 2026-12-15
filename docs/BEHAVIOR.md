@@ -1,5 +1,13 @@
 # 使用与实现
 
+## 委派时选择模型与思考强度
+
+Proxy 为每次新委派分别选择 `--model` 和 `--effort`。用户指定的每一项都优先，未指定的部分由 Proxy 判断。Worker 看实现难度，Reviewer 看实际差异、潜在故障和验证缺口。简单低风险任务适合快速模型和低强度，常规开发与实质性审查通常用中等强度。并发、数据迁移、反复修复失败等情况适合更强的模型和更高强度。改动很小也可能需要高强度审查。
+
+Codex Proxy 委派前可用 `agent models` 查询当前 Codex 的 `model/list`，获取可见模型、用途和支持的强度。查询不会创建新线程。DSH Proxy 根据配置的模型路由选择，支持的强度为 `off`、`low`、`high` 和 `max`。
+
+Proxy 的 `agent start` 若漏传任一项，会在分配工作树和并发名额前返回提示。用户明确要求默认值或查询后仍无法确认可用选项时，可加 `--backend-defaults` 让省略项采用后端默认值。手动调用 Codex 的 `agent start` 仍可直接省略参数。`agent resume` 按项继承上次设置，返工和复审时可显式调整。用 `agent status RUN` 查看该次请求的 `Model` 和 `Effort`。
+
 ## Codex 与 Git
 
 AutoDev 通过短时运行的官方 app-server 标准输入输出接口获取 `thread/start` 返回的准确 ID，并用 `thread/name/set` 使空白会话可持久化。随后关闭 app-server 客户端进程，以原生 `codex resume` 打开指定 ID，并在该次启动注入角色指令。每次恢复重新提供角色指令。目录发现、模型、已有登录及信任仍由 Codex 处理。配置原生 Hook 仍需遵守原生信任流程。
