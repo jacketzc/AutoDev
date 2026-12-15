@@ -17,7 +17,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-const version = "0.3.0-preview"
+const version = "0.3.0.1"
 
 const (
 	codexAgent = "codex"

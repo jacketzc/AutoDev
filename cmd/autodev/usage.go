@@ -220,7 +220,7 @@ func selectUsage(ids []string) (usageReport, error) {
 			return names, err
 		})
 	}
-	dir, s, err := chooseSessionWith(ids, false, lookup, find)
+	dir, s, err := chooseSessionWith(ids, lookup, find)
 	if err != nil {
 		return usageReport{}, err
 	}

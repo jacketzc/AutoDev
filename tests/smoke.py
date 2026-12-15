@@ -105,6 +105,25 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         assert resumed.stderr == resume_hint + error, resumed.stderr
         assert trace.read_text().splitlines()[-1] == thread
 
+    unrelated = root / "unrelated"
+    unrelated.mkdir()
+    git("init", "-b", "main", cwd=unrelated)
+    git("commit", "--allow-empty", "-m", "baseline", cwd=unrelated)
+    assert "autodev resume --all" in invoke("resume", cwd=unrelated, ok=False)
+    global_env = dict(env, AUTODEV_SESSION=second)
+    global_args = [str(binary), "resume", "--all"]
+    listing = subprocess.run(global_args, cwd=unrelated, env=global_env, input="",
+                             text=True, capture_output=True, timeout=25)
+    assert listing.returncode == 1 and "select a session" in listing.stderr, listing
+    rows = [line.split() for line in listing.stderr.splitlines() if "  codex  " in line]
+    assert {row[1] for row in rows} == {first, second}, listing.stderr
+    assert json.dumps(str(repo), ensure_ascii=False) in listing.stderr, listing.stderr
+    number = next(row[0].removesuffix(".") for row in rows if row[1] == first)
+    resumed = subprocess.run(global_args, cwd=unrelated, env=global_env, input=number+"\n",
+                             text=True, capture_output=True, timeout=25)
+    assert resumed.returncode == 0, resumed
+    assert trace.read_text().splitlines()[-1] == thread
+
     # Race workers from different sessions, then lower the shared limit with
     # higher-numbered/other-project leases still running.
     holds=[]

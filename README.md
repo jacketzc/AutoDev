@@ -108,7 +108,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-在源码目录运行 `scripts/package-linux-amd64.sh v0.3.0-preview --windows` 可构建 Linux 和 Windows amd64 归档。将版本参数替换为当前源码的 CLI 版本。 [打包脚本](scripts/package-linux-amd64.sh)
+在源码目录运行 `scripts/package-linux-amd64.sh v0.3.0.1 --windows` 可构建 Linux 和 Windows amd64 归档。将版本参数替换为当前源码的 CLI 版本。 [打包脚本](scripts/package-linux-amd64.sh)
 
 ### 在目标项目中使用
 
@@ -121,7 +121,7 @@ autodev
 
 > 为当前项目增加搜索功能，遵循项目开发规范。安排开发、审查和测试，然后启动候选版本供我验收。
 
-正常退出后，AutoDev 会显示带会话 ID 的恢复命令。也可以在目标项目中执行 `autodev status` 查找会话，再用 `autodev resume [id]` 恢复。
+在终端运行 `autodev resume` 会显示当前目录或关联 Git 仓库的会话。输入 `a` 后按回车，可在当前路径和全局会话列表之间来回切换。输入会话编号恢复，输入 `q` 退出。`autodev resume --all` 直接打开全局列表。正常退出后，AutoDev 会显示 `autodev resume ID`，用它可以从任意目录直接恢复该会话。
 
 也可以从普通非 Git 目录启动。Proxy 可按需关联一个或多个 Git 仓库。这类会话没有 `primary`，受管 Git 开发需要先关联具有有效提交的仓库。
 
@@ -236,8 +236,8 @@ Worker 返工上限按逻辑任务累计。非零常规轮次用完后，可用�
 | `autodev --approve-for-me [path]` | 以 Codex 原生自动审批审查器启动。 |
 | `autodev status [id]` | 查看会话列表或指定会话的详情。 |
 | `autodev usage [SESSION_ID] [--json]` | 离线查看会话的可观测用量与统计覆盖缺口。 |
-| `autodev resume [id]` | 恢复原 Proxy 线程。 |
-| `autodev resume --recover [id]` | 原生线程无法恢复时，利用留存信息创建替代线程。 |
+| `autodev resume [--all] [id]` | 从当前目录或全局列表恢复原 Proxy 线程。 |
+| `autodev resume --recover [--all] [id]` | 原生线程无法恢复时，利用留存信息创建替代线程。 |
 | `autodev stop [--cancel \| --abandon] [id]` | 暂停、取消或放弃开发会话，并保留成果。运行中的候选应用可单独停止。 |
 | `autodev relocate ID PATH` | 重新关联已移动的 Git 仓库。 |
 | `autodev clean [--apply] [id]` | 查看可清理的 Worker 工作树。添加 `--apply` 执行清理。 |

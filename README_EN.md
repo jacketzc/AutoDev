@@ -108,7 +108,7 @@ install -Dm755 dist/autodev ~/.local/bin/autodev
 ~/.local/bin/autodev --version
 ```
 
-From the source directory, run `scripts/package-linux-amd64.sh v0.3.0-preview --windows` to build the Linux and Windows amd64 archives. Use the CLI version defined in the source. [Packaging script](scripts/package-linux-amd64.sh)
+From the source directory, run `scripts/package-linux-amd64.sh v0.3.0.1 --windows` to build the Linux and Windows amd64 archives. Use the CLI version defined in the source. [Packaging script](scripts/package-linux-amd64.sh)
 
 ### Work in a project
 
@@ -121,7 +121,7 @@ Describe the goal in the native agent terminal or ask the Proxy to read an exist
 
 > Add search to this project and follow its development conventions. Coordinate implementation, review, and testing, then start the candidate so I can try it.
 
-On normal terminal exit, AutoDev prints a resume command with the session ID. You can also run `autodev status` to find a session and `autodev resume [id]` to reopen it.
+Run `autodev resume` in a terminal to see sessions for the current directory or associated Git repository. Type `a` and press Enter to switch between the current and global lists. Enter a session number to resume it, or type `q` to cancel. Run `autodev resume --all` to open the global list directly. On normal exit, AutoDev prints `autodev resume ID`, which reopens that session from any directory.
 
 AutoDev can also start in an ordinary non-Git directory. The Proxy can attach one or more Git repositories as needed. These sessions have no `primary` repository. Managed Git development requires an attached repository with a valid commit.
 
@@ -236,8 +236,8 @@ Worker repair limits apply per logical task. After a nonzero regular limit is ex
 | `autodev --approve-for-me [path]` | Start with Codex's native automatic approval reviewer. |
 | `autodev status [id]` | List sessions or inspect a specific session. |
 | `autodev usage [SESSION_ID] [--json]` | Report observed session token usage and coverage gaps offline. |
-| `autodev resume [id]` | Resume the original Proxy thread. |
-| `autodev resume --recover [id]` | Open a replacement thread from retained context when native resume is unavailable. |
+| `autodev resume [--all] [id]` | Resume the original Proxy thread from the current directory or the global list. |
+| `autodev resume --recover [--all] [id]` | Open a replacement thread from retained context when native resume is unavailable. |
 | `autodev stop [--cancel \| --abandon] [id]` | Pause, cancel, or abandon a session while retaining results. Running candidates can be stopped separately. |
 | `autodev relocate ID PATH` | Reconnect a repository that has moved. |
 | `autodev clean [--apply] [id]` | List Worker worktrees eligible for cleanup. Add `--apply` to remove them. |

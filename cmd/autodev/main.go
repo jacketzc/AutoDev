@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,8 +16,9 @@ import (
 const usage = `AutoDev v` + version + `
   autodev [--agent codex|deepseek] [path]
                                    start a native agent session in a directory
-  autodev resume [id]             resume the exact Proxy thread
-  autodev resume --recover [id]   open a replacement thread using retained context
+  autodev resume [--all] [id]     resume a Proxy thread from this directory or all sessions
+  autodev resume --recover [--all] [id]
+                                   open a replacement thread using retained context
   autodev relocate ID PATH        reconnect a moved Git repository
   autodev status [id]             list local sessions or inspect one
   autodev usage [SESSION_ID] [--json]
@@ -149,12 +150,7 @@ func dispatch(args []string) error {
 		}
 		return runProcess(args[1], args[2], args[3])
 	case "resume":
-		recoverMode, rest := presence(args[1:], "--recover")
-		dir, s, err := chooseSession(rest, true)
-		if err != nil {
-			return err
-		}
-		return proxy(dir, s, recoverMode)
+		return resumeCommand(args[1:])
 	case "relocate":
 		if len(args) != 3 {
 			return errors.New("usage: autodev relocate ID PATH")
@@ -172,7 +168,7 @@ func dispatch(args []string) error {
 		if len(args) == 1 {
 			return listSessions()
 		}
-		dir, s, err := chooseSession(args[1:], false)
+		dir, s, err := chooseSession(args[1:])
 		if err != nil {
 			return err
 		}
@@ -189,7 +185,7 @@ func dispatch(args []string) error {
 				intent, rest = "abandon", rest[1:]
 			}
 		}
-		dir, s, err := chooseSession(rest, false)
+		dir, s, err := chooseSession(rest)
 		if err != nil {
 			return err
 		}
@@ -206,7 +202,7 @@ func dispatch(args []string) error {
 		} else {
 			apply, rest = presence(rest, "--apply")
 		}
-		dir, s, err := chooseSession(rest, false)
+		dir, s, err := chooseSession(rest)
 		if err != nil {
 			return err
 		}
@@ -368,20 +364,33 @@ func internalContext() (string, Session, error) {
 	if id := os.Getenv("AUTODEV_SESSION"); id != "" {
 		return sessionID(id)
 	}
-	return chooseSession(nil, false)
+	return chooseSession(nil)
 }
 
 func matching() ([]Session, error) {
-	return matchingWith(sessionID, func() ([]string, error) { return subdirs(storage()), nil })
+	return matchingWith(sessionID, storedSessionIDs)
 }
 
 type sessionLookup func(id string) (string, Session, error)
+
+func storedSessionIDs() ([]string, error) { return subdirs(storage()), nil }
 
 func matchingWith(lookup sessionLookup, list func() ([]string, error)) ([]Session, error) {
 	cwd, project, err := launchProject(".")
 	if err != nil {
 		return nil, err
 	}
+	sessions, err := loadSessions(lookup, list)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(sessions, func(s Session) bool {
+		_, associated := s.repoID(project.Common)
+		return !associated && !(project.Common == "" && s.Project.Common == "" && cwd == s.StartDir)
+	}), nil
+}
+
+func loadSessions(lookup sessionLookup, list func() ([]string, error)) ([]Session, error) {
 	ids, err := list()
 	if err != nil {
 		return nil, err
@@ -393,10 +402,7 @@ func matchingWith(lookup sessionLookup, list func() ([]string, error)) ([]Sessio
 			fmt.Fprintln(os.Stderr, err)
 			continue
 		}
-		_, associated := s.repoID(project.Common)
-		if associated || (project.Common == "" && s.Project.Common == "" && cwd == s.StartDir) {
-			sessions = append(sessions, s)
-		}
+		sessions = append(sessions, s)
 	}
 	return sessions, nil
 }
@@ -413,11 +419,11 @@ func listSessions() error {
 	return nil
 }
 
-func chooseSession(args []string, interactive bool) (string, Session, error) {
-	return chooseSessionWith(args, interactive, sessionID, matching)
+func chooseSession(args []string) (string, Session, error) {
+	return chooseSessionWith(args, sessionID, matching)
 }
 
-func chooseSessionWith(args []string, interactive bool, lookup sessionLookup, find func() ([]Session, error)) (string, Session, error) {
+func chooseSessionWith(args []string, lookup sessionLookup, find func() ([]Session, error)) (string, Session, error) {
 	if len(args) > 1 {
 		return "", Session{}, errors.New("specify one session ID")
 	}
@@ -436,17 +442,6 @@ func chooseSessionWith(args []string, interactive bool, lookup sessionLookup, fi
 	}
 	if len(sessions) == 1 {
 		return lookup(sessions[0].ID)
-	}
-	if interactive {
-		for i, s := range sessions {
-			fmt.Fprintf(os.Stderr, "%d. %s  %s  %s\n", i+1, s.ID, proxyStatus(filepath.Join(storage(), s.ID)), s.Created.Local().Format(time.DateTime))
-		}
-		fmt.Fprint(os.Stderr, "Resume which session? ")
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		i, _ := strconv.Atoi(strings.TrimSpace(line))
-		if i >= 1 && i <= len(sessions) {
-			return lookup(sessions[i-1].ID)
-		}
 	}
 	return "", Session{}, errors.New("multiple sessions; use autodev status and specify an ID")
 }

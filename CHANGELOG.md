@@ -1,5 +1,10 @@
 # Changelog / 更新记录
 
+## v0.3.0.1
+
+- `autodev resume` lets you choose sessions for the current directory or repository, or pick any saved AutoDev session with `--all`.
+- `autodev resume` 支持选择当前目录或仓库的会话，也可以用 `--all` 从全局列表选择会话。
+
 ## v0.3.0-preview (unreleased / 未发布)
 
 - DSH follows the live TUI permission preset. Full access lets the Proxy coordinate Workers, reviews, integration and previews without routine approval prompts.
