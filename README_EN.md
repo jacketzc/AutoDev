@@ -27,6 +27,38 @@ Downloads and release notes are available on the releases page. [GitHub Release]
 
 ## Quick start
 
+### Set up AutoDev with an agent
+
+Open an agent with terminal access in your target project and paste the entire prompt below. The agent checks your environment and installs missing dependencies. It asks for input when you need to choose a backend or sign in.
+
+```text
+Help me install and configure AutoDev interactively in the current environment. Use the terminal to carry out the steps you can complete directly.
+
+1. Read the README at https://github.com/jacketzc/AutoDev. If AutoDev source or an installation is already present, prefer the README and config.example.toml for that version. Check the OS and architecture, whether the current directory is the target project, the existing AutoDev settings, and the available commands. Ask together about any unresolved choices for the project path, backend (Codex by default), and Worker and Reviewer limits (3 and 2 by default). Reuse existing settings. Offer only Codex on Windows 11 x64 Preview, and set up DeepSeek Harness only on supported Linux x86-64 hosts.
+
+2. Automatically download and install missing AutoDev, Git, and selected backend dependencies from official sources, using user-writable locations where possible. Use the official AutoDev release archive for the platform and verify it against the published checksum when available. Install Go if building from source. For Codex, use the official Codex CLI. For DeepSeek Harness, check for or install Node.js 24 and npm, then follow the README's DeepSeek Harness section to install the pinned @deepseek-ai/dsh and @deepseek-harness-tui/dsh-tui versions in an isolated user-owned prefix. If a dsh command already exists, check its origin and version and verify that the TUI is installed. Check the Headless prerequisites for Landlock ABI, libseccomp, and /usr/bin/python3. If system privileges are required, explain the specific operation and request approval before proceeding.
+
+3. Use native authentication. When sign-in is needed, let me complete it in the native flow opened by codex login or dsh web, then resume setup. Keep credentials in their native store. Check user configuration, the project's .autodev.toml, and AUTODEV_CONFIG_FILE using the precedence documented in the README. Update only the settings needed for this setup and preserve existing fields. Set the DeepSeek launcher and TUI module paths under [agents.deepseek] in the user configuration. Use persistent absolute paths that meet the README's restrictions on temporary directories and worktrees.
+
+4. Check the versions of installed commands, run autodev config from the target directory to check effective settings, and verify the selected backend's commands, sign-in status, and runtime dependencies.
+
+5. Once setup and verification are complete, ask whether I want to add AutoDev to this agent's user-level instructions so new conversations on this machine know about it. If you can identify where those instructions live, show me the path and proposed text. With my approval, use the agent's supported user-level instructions location that it loads in new conversations. For example, Codex uses $CODEX_HOME/AGENTS.md, which defaults to ~/.codex/AGENTS.md. Preserve the existing instructions and add or update a short AutoDev entry with its purpose, the verified launch command, and the documentation URL. Keep credentials in their native store. If you cannot identify or write to the user-level instructions location, give me the proposed text.
+
+6. If the terminal supports interaction, ask whether I want to start AutoDev now. Finish with what you installed, the configuration path and any user-level instructions path you updated, the verification results, and a launch command that works in a new terminal. If any step is blocked, report the specific issue and complete the remaining steps you can run.
+```
+
+### Introduce AutoDev in a web chat or project instructions
+
+Paste this prompt into your chat assistant's project instructions or use it as the first message in a new conversation. A chat without local terminal access can still help you prepare a task for AutoDev.
+
+```text
+I can use AutoDev on my machine. It is a local multi-agent development tool powered by Codex or DeepSeek Harness that coordinates implementation, independent review, and testing in a target project. The docs are at https://github.com/jacketzc/AutoDev
+
+When I want to use AutoDev to implement a feature, fix a bug, or tackle a multi-step development task, turn our discussion into a task brief I can paste into an AutoDev session. Include the goal, relevant context, scope, constraints, tests to run, and acceptance criteria. Ask me about missing information only when it affects implementation or acceptance.
+
+If you cannot access my local terminal, give me the brief and the launch command. I can run autodev from the target project directory, or run autodev "<project path>", and paste the brief into the session. Continue from the output or test results I share. If you can access my local terminal, first verify the target directory and that AutoDev is available, then act within the scope I authorize. Report only what you actually ran and verified.
+```
+
 ### Windows 11 x64 Preview
 
 Install Git for Windows and the native Codex CLI. Check `git --version` and `codex --version`, then sign in with `codex login`. Extract `autodev-windows-amd64.zip` and add its directory to your user `PATH`. Alternatively build from source with `go build -o autodev.exe ./cmd/autodev`. No WSL, administrator privileges or background service are required.

@@ -27,6 +27,38 @@
 
 ## 快速开始
 
+### 让 Agent 帮你安装和配置
+
+在目标项目中打开一个能执行终端命令的 Agent，把下面整段提示词发给它。Agent 会检查环境并安装缺失的依赖，需要选择后端或登录时会与你交互。
+
+```text
+请在当前环境中交互式地帮我安装并配置 AutoDev，实际执行可以直接完成的步骤。
+
+1. 阅读 https://github.com/jacketzc/AutoDev 的 README。已有 AutoDev 源码或安装时，优先参考对应版本的 README 和 config.example.toml。检查当前系统和架构、当前目录是否是目标项目、已有的 AutoDev 配置以及可用的命令。根据情况一起询问尚未确定的目标路径、后端（默认 Codex）和是否要调整 Worker / Reviewer 并发上限（默认 3 / 2）。沿用已有设置。Windows 11 x64 Preview 只提供 Codex，DeepSeek Harness 只在支持的 Linux x86-64 环境配置。
+
+2. 自动从官方来源下载并安装缺失的 AutoDev、Git 和所选后端的依赖，优先安装到用户可写的位置。AutoDev 使用对应平台的官方发布包，有校验文件时先核对；从源码构建时再准备 Go。Codex 使用官方 Codex CLI。选 DeepSeek Harness 时，先检查或安装 Node.js 24 和 npm，再按 README 的 DeepSeek Harness 小节在用户目录的独立安装前缀中安装固定版本的 @deepseek-ai/dsh 和 @deepseek-harness-tui/dsh-tui。即使已有 dsh 命令，也要核对它的来源和版本，并检查 TUI 是否已安装。检查 Headless 所需的 Landlock ABI、libseccomp 和 /usr/bin/python3。需要系统权限时说明具体操作并请求授权，再继续执行。
+
+3. 保留原生登录流程。需要登录时引导我在 codex login 或 dsh web 打开的原生流程中完成，再继续配置。凭据保存在原生凭据库中。根据 README 的配置优先级检查用户配置、项目的 .autodev.toml 和 AUTODEV_CONFIG_FILE。只修改此次需要的设置，并保留已有字段。DeepSeek 的启动器和 TUI 模块路径写入用户级 [agents.deepseek]，使用可持久访问的绝对路径，遵循 README 对临时目录和工作树的限制。
+
+4. 检查已安装命令的版本，从目标目录运行 autodev config 检查有效配置，并按所选后端验证命令、登录状态和运行依赖。
+
+5. 配置并验证完成后，询问我是否要把 AutoDev 加入当前 Agent 的用户级规则，供以后在这台机器上的新对话使用。能识别规则位置时，告诉我具体路径和准备写入的内容。我同意后，使用当前 Agent 支持的、会在新对话中加载的用户级规则位置。例如 Codex 使用 $CODEX_HOME/AGENTS.md，默认是 ~/.codex/AGENTS.md。保留原有规则，新增或更新一段简短的 AutoDev 说明。写明用途、已验证的启动方式和文档地址，把凭据留在原生凭据库里。如果无法确定或写入用户级规则位置，把建议内容发给我。
+
+6. 如果当前终端支持交互，询问我是否现在启动 AutoDev。最后告诉我安装了什么、配置文件和已写入的用户级规则在哪、验证结果，以及在新终端可直接执行的启动命令。若有步骤受阻，说明具体原因并完成其余可执行的步骤。
+```
+
+### 在网页对话或项目指令中介绍 AutoDev
+
+把下面的提示词放进任意聊天助手的项目指令，也可以直接作为新对话的第一条消息。即使对话无法访问本机，也可以帮你准备交给 AutoDev 的任务说明。
+
+```text
+我的本机可以使用 AutoDev。它是由 Codex 或 DeepSeek Harness 驱动的本地多 Agent 开发工具，能够在目标项目中协调实现、独立审查和测试。用法见 https://github.com/jacketzc/AutoDev 。
+
+当我希望通过 AutoDev 实现需求、修复问题或完成多步开发时，帮我把讨论整理成可以直接粘贴到 AutoDev 会话里的任务说明。包含目标、相关背景、改动范围、约束、需要运行的测试和验收标准。只有缺失的信息会影响实施或验收时，再向我提问。
+
+如果你无法访问我的本机终端，请把任务说明发给我，并提供启动方式。我可以在目标项目目录运行 autodev，或者运行 autodev "<项目路径>"，再把任务说明贴进会话。后续根据我提供的输出或测试结果继续协作。如果你能访问本机终端，先确认目标目录和 AutoDev 是否可用，并按我授权的范围执行。只报告已实际执行并验证的操作。
+```
+
 ### Windows 11 x64 Preview
 
 安装 Git for Windows 和 Windows 原生 Codex CLI。确认 `git --version` 和 `codex --version` 可用，运行 `codex login` 登录。解压 `autodev-windows-amd64.zip`，将所在目录加入用户 `PATH`。也可以从源码运行 `go build -o autodev.exe ./cmd/autodev`。无需 WSL、管理员权限或后台服务。
