@@ -540,10 +540,13 @@ func proxy(dir string, s Session, recoverMode bool) error {
 		}
 		return runDSHProxy(dir, s, c, bin, executable, instructions, control, lease, recoverMode)
 	}
+	// Codex 0.178 checks --add-dir against previously saved roots on resume.
+	// Supply the same workspace-write configuration for new and existing threads.
+	roots := "sandbox_workspace_write.writable_roots=[" + strconv.Quote(dir) + "]"
 	if s.Proxy == "" || recoverMode {
-		var createOverrides []string
+		createOverrides := []string{"-c", roots}
 		if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
-			createOverrides = []string{"-c", `approvals_reviewer="auto_review"`}
+			createOverrides = append(createOverrides, "-c", `approvals_reviewer="auto_review"`)
 		}
 		id, err := openProxyThread(executable, tree, s.ID, createOverrides, instructions)
 		if err != nil {
@@ -557,7 +560,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	if !threadID.MatchString(s.Proxy) {
 		return errors.New("invalid saved Codex thread ID; use resume --recover")
 	}
-	args := []string{"resume", "-C", tree, "--add-dir", dir,
+	args := []string{"resume", "-C", tree, "-c", roots,
 		"-c", "developer_instructions=" + strconv.Quote(instructions), s.Proxy}
 	if os.Getenv("AUTODEV_NATIVE_AUTO_REVIEW") == "1" {
 		args = append([]string{args[0], "--approve-for-me"}, args[1:]...)

@@ -1,5 +1,10 @@
 # Changelog / 更新记录
 
+## Unreleased / 未发布
+
+- Fixed Proxy startup and resume on Codex CLI 0.178.0 (#6). Existing sessions can resume with their original thread ID.
+- 修复 Codex CLI 0.178.0 下 Proxy 新建和恢复时因 `--add-dir` 检查失败而退出的问题（#6）。已有会话可继续使用原线程。
+
 ## v0.3.0.1
 
 - `autodev resume` lets you choose sessions for the current directory or repository, or pick any saved AutoDev session with `--all`.

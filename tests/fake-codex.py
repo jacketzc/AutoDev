@@ -13,6 +13,14 @@ args = sys.argv[1:]
 def emit(record):
     print(json.dumps(record), flush=True)
 
+def check_proxy_roots(tree):
+    assert "--add-dir" not in args
+    key = "sandbox_workspace_write.writable_roots="
+    roots = [json.loads(value[len(key):]) for flag, value in zip(args, args[1:])
+             if flag == "-c" and value.startswith(key)]
+    assert Path(tree).samefile(Path.cwd()) and Path(tree).name == "integration"
+    assert roots == [[str(Path(tree).parent)]], roots
+
 if args[0] == "app-server":
     for line in sys.stdin:
         request = json.loads(line)
@@ -30,9 +38,11 @@ if args[0] == "app-server":
                                  "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}],
                        "nextCursor":"next"}
         if method == "thread/start":
+            check_proxy_roots(request["params"]["cwd"])
             out = {"thread": {"id": str(uuid.uuid4()), "cwd": request["params"]["cwd"]}}
         emit({"id": request["id"], "result": out})
 elif args[0] == "resume":
+    check_proxy_roots(args[args.index("-C") + 1])
     if expected := os.getenv("AUTODEV_TEST_START_DIR"):
         instructions = next(arg.split("=", 1)[1] for arg in args if arg.startswith("developer_instructions="))
         actual = json.loads(instructions)
