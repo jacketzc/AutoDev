@@ -6,7 +6,38 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestResumeNewestFirst(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("LOCALAPPDATA", data)
+	cwd, project, err := launchProject(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Directory order puts the older session first.
+	for i, id := range []string{"aaa", "bbb"} {
+		dir := filepath.Join(storage(), id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		s := Session{Version: 4, Agent: codexAgent, ID: id, StartDir: cwd, Project: project, Created: time.Unix(int64(i), 0)}
+		if err := saveSession(dir, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, all := range []bool{false, true} {
+		var output strings.Builder
+		p := setupPrompt{bufio.NewReader(strings.NewReader("1\n")), &output}
+		got, err := pickResumeSession(p, all)
+		if err != nil || got.ID != "bbb" || !strings.Contains(output.String(), "1. bbb ") {
+			t.Errorf("all=%t: picked %q, err %v\n%s", all, got.ID, err, output.String())
+		}
+	}
+}
 
 func TestPickResumeSessionByID(t *testing.T) {
 	data := t.TempDir()

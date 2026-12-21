@@ -121,10 +121,13 @@ func resumeSessionIndex(sessions []Session, value string) int {
 }
 
 func resumeSessions(all bool) ([]Session, error) {
-	if !all {
-		return matching()
+	var sessions []Session
+	var err error
+	if all {
+		sessions, err = loadSessions(sessionID, storedSessionIDs)
+	} else {
+		sessions, err = matching()
 	}
-	sessions, err := loadSessions(sessionID, storedSessionIDs)
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].Created.After(sessions[j].Created) })
 	return sessions, err
 }
