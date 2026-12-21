@@ -64,10 +64,11 @@ func pickResumeSession(p setupPrompt, all bool) (Session, error) {
 		default:
 			printResumeSessions(p.output, sessions)
 		}
-		fmt.Fprintf(p.output, "Enter a session number, 'a' to show %s, or 'q' to cancel.\n", switchTo)
+		fmt.Fprintf(p.output, "Enter a session number or full ID, 'a' to show %s, or 'q' to cancel.\n", switchTo)
+		var index int
 		choice, err := p.ask("Selection", "", func(value string) bool {
-			n, _ := strconv.Atoi(value)
-			return value == "a" || value == "q" || n >= 1 && n <= len(sessions)
+			index = resumeSessionIndex(sessions, value)
+			return value == "a" || value == "q" || index >= 0
 		})
 		if err != nil {
 			return Session{}, err
@@ -78,8 +79,7 @@ func pickResumeSession(p setupPrompt, all bool) (Session, error) {
 		case "q":
 			return Session{}, errSetupCancelled
 		default:
-			n, _ := strconv.Atoi(choice)
-			return sessions[n-1], nil
+			return sessions[index], nil
 		}
 	}
 }
@@ -99,16 +99,25 @@ func selectResumeSession(p setupPrompt, all bool) (Session, error) {
 		return sessions[0], nil
 	}
 	printResumeSessions(p.output, sessions)
-	fmt.Fprint(p.output, "Resume which session? ")
+	fmt.Fprint(p.output, "Resume which session (number or full ID)? ")
 	line, err := p.input.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return Session{}, err
 	}
-	n, _ := strconv.Atoi(strings.TrimSpace(line))
-	if n < 1 || n > len(sessions) {
-		return Session{}, errors.New("select a session or specify its ID with autodev resume ID")
+	index := resumeSessionIndex(sessions, strings.TrimSpace(line))
+	if index < 0 {
+		return Session{}, errors.New("select a session by number or full ID from the list")
 	}
-	return sessions[n-1], nil
+	return sessions[index], nil
+}
+
+func resumeSessionIndex(sessions []Session, value string) int {
+	for i := range sessions {
+		if value == sessions[i].ID || value == strconv.Itoa(i+1) {
+			return i
+		}
+	}
+	return -1
 }
 
 func resumeSessions(all bool) ([]Session, error) {

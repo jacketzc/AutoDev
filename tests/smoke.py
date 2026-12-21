@@ -119,10 +119,11 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert {row[1] for row in rows} == {first, second}, listing.stderr
     assert json.dumps(str(repo), ensure_ascii=False) in listing.stderr, listing.stderr
     number = next(row[0].removesuffix(".") for row in rows if row[1] == first)
-    resumed = subprocess.run(global_args, cwd=unrelated, env=global_env, input=number+"\n",
-                             text=True, capture_output=True, timeout=25)
-    assert resumed.returncode == 0, resumed
-    assert trace.read_text().splitlines()[-1] == thread
+    for choice in (number, first):
+        resumed = subprocess.run(global_args, cwd=unrelated, env=global_env, input=choice+"\n",
+                                 text=True, capture_output=True, timeout=25)
+        assert resumed.returncode == 0, resumed
+        assert trace.read_text().splitlines()[-1] == thread
 
     # Race workers from different sessions, then lower the shared limit with
     # higher-numbered/other-project leases still running.

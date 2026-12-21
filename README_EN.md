@@ -121,7 +121,7 @@ Describe the goal in the native agent terminal or ask the Proxy to read an exist
 
 > Add search to this project and follow its development conventions. Coordinate implementation, review, and testing, then start the candidate so I can try it.
 
-Run `autodev resume` in a terminal to see sessions for the current directory or associated Git repository. Type `a` and press Enter to switch between the current and global lists. Enter a session number to resume it, or type `q` to cancel. Run `autodev resume --all` to open the global list directly. On normal exit, AutoDev prints `autodev resume ID`, which reopens that session from any directory.
+Run `autodev resume` in a terminal to see sessions for the current directory or associated Git repository. Type `a` and press Enter to switch between the current and global lists. Enter the number or full session ID shown in the list to resume a session, or type `q` to cancel. Run `autodev resume --all` to open the global list directly. On normal exit, AutoDev prints `autodev resume ID`, which reopens that session from any directory.
 
 AutoDev can also start in an ordinary non-Git directory. The Proxy can attach one or more Git repositories as needed. These sessions have no `primary` repository. Managed Git development requires an attached repository with a valid commit.
 
