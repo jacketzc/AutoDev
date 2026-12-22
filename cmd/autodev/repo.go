@@ -116,6 +116,9 @@ func verifyRunTree(dir string, s Session, r Run) error {
 	if err != nil {
 		return err
 	}
+	if r.Mode == "verify" && (r.Role == "proxy" || r.Role == "verify") && r.Tree == verifyPath(dir, r.ID) {
+		return verifyTree(p, r.Tree)
+	}
 	workerTreeRun := r.Role == "worker" || r.Role == "reviewer" && r.From != ""
 	if workerTreeRun || r.Role == "reviewer" && r.Task != "" {
 		repo, err := taskRepo(dir, r.Task)

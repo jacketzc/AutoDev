@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func git(dir string, args ...string) (string, error) {
+func gitCommand(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
@@ -26,7 +26,11 @@ func git(dir string, args ...string) (string, error) {
 		}
 	}
 	cmd.Env = append(cmd.Env, "LC_ALL=C")
-	out, err := cmd.Output()
+	return cmd
+}
+
+func git(dir string, args ...string) (string, error) {
+	out, err := gitCommand(dir, args...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

@@ -169,7 +169,7 @@ DSH Proxy 通过 `autodev_managed` 和原生审批协调开发。Worker 和 Revi
 
 Worker 和 Reviewer 保留各自的沙盒与返工限制。强制清理、记录验收或交付需切回逐次审批并获得明确授权。远程 Git 和发布仍需单独授权。`--approve-for-me` 仅用于 Codex。[权限与审计](docs/BEHAVIOR.md#dsh-权限与审计)
 
-## SSH 委派（M1，仅 Codex）
+## SSH 委派（仅 Codex）
 
 两端安装本阶段构建的 AutoDev，让非交互 SSH 环境能找到 `autodev`、Git 和 Codex。沿用系统 SSH Host、主机密钥校验和原生审批。只使用已授权的主机和可信仓库。接收默认关闭。仅在受托用户的配置目录（与 `config.toml` 同级）创建 `receiver.json`。Linux 默认为 `~/.config/autodev/`，Windows 为 `%APPDATA%\autodev\`。例如 Windows 上允许搜索 D 盘的项目目录：
 
@@ -183,7 +183,7 @@ Linux 上也可以只允许一个明确的映射：
 {"Enabled":true,"Projects":{"github.com/jacketzc/AutoDev":"/home/dev/src/AutoDev"}}
 ```
 
-`Roots` 只搜索直接子目录中的普通 Git 检出。重复匹配须用 `Projects` 指定唯一检出。两端的主仓库都须有相同的网络 origin 身份（主机、可选端口和区分大小写的路径，去掉用户信息和末尾的 `.git`）和完整提交。无需修改项目配置，不会克隆、拉取或同步改动。
+`Roots` 只搜索直接子目录中的普通 Git 检出。重复匹配须用 `Projects` 指定唯一检出。两端的主仓库都须有相同的网络 origin 身份（主机、可选端口和区分大小写的路径，去掉用户信息和末尾的 `.git`）。无需修改项目配置，不会自动克隆、推送或同步全部引用。
 
 在主控用户终端登记已有 SSH 别名。以 `win-dev` 为例：
 
@@ -205,10 +205,52 @@ autodev remote reply check-42 followup-1 "在同一提交上补充检查 Git 版
 autodev remote stop check-42 pause
 ```
 
-- 协议 v1 通过 `ssh -T -- HOST autodev _receive` 的标准输入输出传 JSON。check 探测版本、平台、Git 与 Codex 可执行性、CPU 数和并发上限。登录、模型额度及沙盒权限以实际执行为准。任务只传文本，不传附件、凭据或本地路径参数。
+- 协议 v1 通过 `ssh -T -- HOST autodev _receive` 的标准输入输出传 JSON。check 探测版本、平台、Git 与 Codex 可执行性、CPU 数和并发上限。登录、模型额度及沙盒权限以实际执行为准。默认文本模式要求受托仓库已有指定提交。
 - 主控会话下的 `delegations/ID/state.json` 保存任务、待处理操作和最近回执。受托机在用户数据目录的 `received/` 保存去重记录，执行证据在受托会话的 `runs/RUN/`。同一 ID 重试须保持内容一致。失去启动回执时先查原 ID，只有确认缺失后显式重试原提交才会再次发起。每次新回复也需独立的回复 ID。
 - 查看 `connection`、`pending` 和 `last.Status`。离线时 `last` 是缓存。只有在线、无待处理操作、执行完成且远端工作树干净并停在指定提交时，`same_candidate` 才为真。还须核对本机候选、`last.Message` 和实际验证证据。受托 Proxy 无权再委派、追加额度、验收或交付。若原生权限不足，保留现场并检查 `last.Issue` 和受托机对应运行日志。
-- 普通退出不停止任务。`remote stop ID` 默认暂停，确认停止后用新回复恢复原线程。`cancel`、`abandon` 终止本项委派并保留现场。主控 `autodev stop [--cancel|--abandon] SESSION_ID` 也转发意图。失联后用 `remote status ID` 重连，优先补发停止，直到 pending 清空且状态为 stopped。完成后可在会话外运行 `autodev remote remove win-dev`，移除登记不删除既有任务。
+- 普通退出不停止任务。`remote stop ID` 默认暂停，确认停止后用新回复恢复原线程。`cancel`、`abandon` 终止本项委派并保留现场。主控 `autodev stop [--cancel|--abandon] SESSION_ID` 也转发意图。失联后用 `remote status ID` 重连，优先补发停止，直到 pending 清空且 Stopped 为真。已经结束的回合可保留 finished 状态。完成后可在会话外运行 `autodev remote remove win-dev`，移除登记不删除既有任务。
+
+### 并行开发和统一验证（M2）
+
+两端使用同一版本。在主控指定共享接口的唯一负责人、两端范围和验收命令。可直接告诉主 Proxy “本机负责共享接口和 Linux 实现，win-dev 只改 Windows 适配层。并行开发、独立审查、回收后，在两端对最终提交执行 unit，报告差异和未通过项”。每个平台优先复用一个委派。普通文本委派保留 M1 行为，跨仓库传输需显式选择模式。
+
+受托用户可以在自己的 `receiver.json` 中按仓库授权固定验证命令。例如：
+
+```json
+{
+  "Enabled": true,
+  "Projects": {"github.com/jacketzc/AutoDev": "D:/src/AutoDev"},
+  "Checks": {"github.com/jacketzc/AutoDev": {"unit": ["go", "test", "./..."]}}
+}
+```
+
+仅对可信来源启用。命令在受托用户权限下执行，测试可能执行候选代码。主控只能选名称，不能传入命令参数。指定 `--check unit` 时直接用 Runner，未知名称会被拒绝。省略 `--check` 的复杂验证使用 Headless Proxy。
+
+以下为主控集成工作树中的分步示例。每次选择新的委派 ID，将附件换成已授权的普通文件。示例假设本机独立任务也已启动，且受托端提出了问题。
+
+```sh
+base=$(git rev-parse HEAD)
+autodev remote submit win-dev win42 "$base" "只改 Windows 适配层，保持接口不变，审查并测试" --mode develop --attach docs/BEHAVIOR.md
+autodev agent wait --any --timeout 5m "$local_worker" remote:win42
+autodev remote result win42
+autodev remote reply win42 answer1 "保持原有退出码"
+autodev agent wait remote:win42
+autodev remote collect win42
+# 本机成果按原流程审查并集成，再合入受托成果
+autodev git integrate --remote win42
+D=$(git rev-parse HEAD)
+autodev remote reply win42 verify1 "验证集成候选" --mode verify --base "$D" --check unit
+local_run=$(autodev git verify -- go test ./... | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+autodev agent wait "$local_run" remote:win42
+autodev remote confirm win42 "$local_run"
+```
+
+- `--attach` 可重复，输入为当前目录下的相对路径。只选非敏感文件，拒绝链接、越界路径和同名附件。最多 64 个，总计 32 MiB。受托端校验长度和 SHA-256 后写入新会话的 `materials/`，不写入项目。模式、检查名、附件名、大小和内容摘要参与去重。
+- 控制 JSON 上限仍为 1 MiB，二进制内容按长度紧随其后。已有提交跳过 Bundle，缺失时从确认的共同祖先增量传输，单包上限 256 MiB。接收端先核对授权和 origin，再验证 Bundle、唯一任务引用、目标及祖先关系。缺共同历史、遇到 LFS 指针或子模块时停止并报告。原分支和原工作树保持不动。
+- `Status=finished` 表示回合结束。检查 `Outcome` 的 `question`、`blocked`、`failed`、`turn` 或 `done`。恢复时用 `autodev status SESSION_ID` 查看 `remote_attention` 和委派列表，随后查询原 ID。超时不取消任务。用新回复 ID 补充信息，单独传 `--base COMMIT` 可提供开发参考版本。
+- Develop 使用同名 Worker 任务。回收核对基线、Commit、Tree 和独立审查，保留失败证据。冲突时检查 Git 现场，回到原 HEAD 可用 `--retry`。解决后用 `agent start reviewer --base 先前集成提交 --head HEAD` 补审，再用 `git integrate --remote win42 --resolved HEAD --review 审查运行ID`。差异改变也须补审。
+- Verify 允许 Git 忽略的构建产物，其余输出请写到树外。修改源码、索引、HEAD 或留下未跟踪文件都会使核验失败。仅在已有 Develop 授权时，才可用新回复 ID 和 `--mode develop --base "$D"` 追加修复。沿用原任务、线程和返工额度，保留旧分支。纯验证委派不能升级。
+- `same_candidate` 仍对照初始基线。确认最终候选用 `remote confirm`，它核对当前本机 HEAD、两端执行结果、Commit 和 Tree。检查实际测试范围与日志。主控会话的 `delegations/ID/product-*.json` 和 `verified-*.json` 分别保存回收和验证证据。验证通过不代表已获交付授权。
 
 **真机复验**　在两台已授权的 Linux 和 Windows 机器上分别配置接收与对方的 SSH 别名。使用两边已有的测试提交，按上例提交一个持续约一分钟的只读任务。确认收到启动回执后退出主控并断开测试连接，重连后查原 ID，核对 Session、Run 和 Thread，重复同一提交应保留原 Run。回复应产生新 Run 并沿用 Thread。另起长任务，在断网时取消，重连查到 stopped 后核对受托会话状态及子进程退出。交换两机角色重复。若 Windows 断线中止 Runner，保留该 Run 的日志与进程证据。当前版本无常驻接收服务。
 

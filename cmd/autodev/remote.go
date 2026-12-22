@@ -1,18 +1,15 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
-	"time"
 )
 
 const remoteProtocol = 1
@@ -23,14 +20,22 @@ var fullCommit = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 var repoName = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9_.-]+)+$`)
 
 type remoteRequest struct {
-	PauseID                                          string `json:",omitempty"`
+	Mode, Check, Common                              string     `json:",omitempty"`
+	Size                                             int64      `json:",omitempty"`
+	Files                                            []material `json:",omitempty"`
+	PauseID                                          string     `json:",omitempty"`
 	Version                                          int
 	Action, ID, Key, Repo, Base, Text, Reply, Intent string
 }
 type remoteResponse struct {
-	Stopped                                                                    bool   `json:",omitempty"`
-	PauseID                                                                    string `json:",omitempty"`
-	BeforeLaunch                                                               bool   `json:",omitempty"`
+	Review                                                                     *reviewProof `json:",omitempty"`
+	Failures                                                                   []string     `json:",omitempty"`
+	Size                                                                       int64        `json:",omitempty"`
+	Mode, Outcome, Tree, Base, Check                                           string       `json:",omitempty"`
+	Exit                                                                       *int         `json:",omitempty"`
+	Stopped                                                                    bool         `json:",omitempty"`
+	PauseID                                                                    string       `json:",omitempty"`
+	BeforeLaunch                                                               bool         `json:",omitempty"`
 	Version                                                                    int
 	ID, Key, Session, Run, Thread, Status, Head, Message, Issue, Intent, Error string `json:",omitempty"`
 	Dirty                                                                      bool
@@ -142,38 +147,36 @@ func remoteCommand(a []string) error {
 	return controlRemote(dir, s, a, true)
 }
 
-func exchange(host string, q remoteRequest) (remoteResponse, error) {
-	var r remoteResponse
-	if !hostAlias.MatchString(host) {
-		return r, errors.New("invalid SSH Host")
-	}
-	q.Version = remoteProtocol
-	data, err := json.Marshal(q)
-	if err != nil || len(data) > remoteLimit {
-		return r, errors.New("invalid or oversized request")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", "-T", "--", host, "autodev", "_receive")
-	cmd.Stdin = bytes.NewReader(data)
-	cmd.Stderr = os.Stderr
-	cmd.WaitDelay = 2 * time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		return r, fmt.Errorf("SSH %s: %w", host, err)
-	}
-	if json.Unmarshal(out, &r) != nil || r.Version != remoteProtocol || r.ID != q.ID || r.Key != q.Key ||
-		r.Error == "" && (q.Action == "check" && r.Probe == nil || q.Action != "check" && r.Status == "") {
-		return r, errors.New("incompatible or mismatched receiver response")
-	}
-	return r, nil
-}
-
 type delegation struct {
 	Host, Connection string
+	DevelopBase      string `json:",omitempty"`
 	Task             remoteRequest
 	Pending          *remoteRequest
 	Last             remoteResponse
+}
+
+// A Verify reply never changes the authorized development baseline.
+func (d delegation) development() remoteRequest {
+	task := d.Task
+	if d.DevelopBase != "" {
+		task.Base = d.DevelopBase
+	}
+	return task
+}
+
+// A status refresh or session pause cannot replace the execution evidence
+// of an already finished task. Only an explicit reply can start another run.
+func (d delegation) snapshotError(action string, r remoteResponse) string {
+	if d.Last.Session != "" && r.Session != d.Last.Session {
+		return "remote session missing or changed; inspect receiver"
+	}
+	if action == "reply" || r.Intent == "cancel" || r.Intent == "abandon" || r.Status == "stopped" || r.Status == "stopping" {
+		return ""
+	}
+	if d.Last.completed() && (r.Intent == "pause" || d.Last.Intent == "pause") && (r.Intent != "pause" || !sameExecution(d.Last, r)) {
+		return "paused execution evidence changed; inspect receiver"
+	}
+	return ""
 }
 
 func controlRemote(dir string, s Session, a []string, printResult bool) error {
@@ -183,16 +186,20 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	action, id := a[0], a[1]
 	switch action {
 	case "submit":
-		if len(a) != 5 || !hostAlias.MatchString(a[1]) || !fullCommit.MatchString(a[3]) || strings.TrimSpace(a[4]) == "" {
+		if len(a) < 5 || !hostAlias.MatchString(a[1]) || !fullCommit.MatchString(a[3]) || strings.TrimSpace(a[4]) == "" {
 			return errors.New("expected submit SSH_HOST ID FULL_COMMIT TEXT")
 		}
 		id = a[2]
-	case "status", "result":
+	case "confirm":
+		if len(a) != 3 {
+			return errors.New("expected confirm ID LOCAL_VERIFY_RUN")
+		}
+	case "status", "result", "collect":
 		if len(a) != 2 {
 			return errors.New("expected one delegation ID")
 		}
 	case "reply":
-		if len(a) != 4 || !identifier.MatchString(a[2]) || strings.TrimSpace(a[3]) == "" {
+		if len(a) < 4 || !identifier.MatchString(a[2]) || strings.TrimSpace(a[3]) == "" {
 			return errors.New("expected reply ID REPLY_ID TEXT")
 		}
 	case "stop":
@@ -232,6 +239,10 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	if err != nil && !(fresh && action == "submit") {
 		return err
 	}
+	if (action == "collect" || action == "confirm") && (s.Intent != "" || d.Pending != nil) {
+		return errors.New("resume controller and reconcile pending operations before using results")
+	}
+	var materials []byte
 	if action == "submit" {
 		repo, err := remoteRepo(s.Project.Path)
 		if err != nil {
@@ -242,7 +253,19 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 		}
 		task := remoteRequest{Action: "submit", ID: id, Repo: repo, Base: a[3], Text: a[4]}
 		task.Key = hashKey(s.ID + "\n" + id + "\n" + repo + "\n" + task.Base + "\n" + task.Text)
-		if !fresh && (task != d.Task || d.Host != a[1]) {
+		if len(a) > 5 {
+			paths, err := taskOptions(&task, a[5:])
+			if err != nil {
+				return err
+			}
+			task.Files, materials, err = selectMaterials(paths)
+			if err != nil {
+				return err
+			}
+			raw, _ := json.Marshal(task)
+			task.Key = hashKey(s.ID + string(raw))
+		}
+		if !fresh && (!reflect.DeepEqual(task, d.Task) || d.Host != a[1]) {
 			return errors.New("delegation ID conflict")
 		}
 		if fresh {
@@ -267,11 +290,19 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 		d.Pending = &q
 	} else if action == "reply" {
 		q.Text, q.Reply = a[3], a[2]
+		if len(a) > 4 {
+			if _, err := taskOptions(&q, a[4:]); err != nil {
+				return err
+			}
+			if q.Base != "" {
+				q.Repo = d.Task.Repo
+			}
+		}
 		q.PauseID = d.Last.PauseID
 		if d.Last.Intent == "pause" && q.PauseID == "" {
 			return errors.New("missing pause confirmation; repeat remote stop after updating the receiver")
 		}
-		if d.Pending != nil && *d.Pending != q {
+		if d.Pending != nil && !reflect.DeepEqual(*d.Pending, q) {
 			return errors.New("reconcile pending operation with remote status first")
 		}
 		d.Pending = &q
@@ -297,7 +328,13 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	if d.Pending != nil && (fresh || d.Pending.Action != "submit") {
 		op = *d.Pending
 	}
-	r, transportErr := exchange(d.Host, op)
+	send := func(req remoteRequest) (remoteResponse, error) {
+		if req.Mode != "" || req.Action == "reply" && req.Base != "" {
+			return sendTask(d.Host, s.Project.Path, req, materials)
+		}
+		return exchange(d.Host, req)
+	}
+	r, transportErr := send(op)
 	if transportErr != nil && op.Action == "submit" {
 		// Never guess whether a failed SSH call reached the receiver.
 		if seen, err := exchange(d.Host, query); err == nil && seen.Status != "" && seen.Status != "missing" && seen.Error == "" {
@@ -306,10 +343,10 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	}
 	if transportErr == nil && r.Status == "missing" && r.Error == "" &&
 		action == "submit" && !fresh && d.Pending != nil && d.Pending.Action == "submit" {
-		r, transportErr = exchange(d.Host, d.Task)
+		r, transportErr = send(d.Task)
 	}
-	if transportErr == nil && r.Error == "" && d.Last.Session != "" && r.Session != d.Last.Session {
-		r.Error = "remote session missing or changed; inspect receiver"
+	if transportErr == nil && r.Error == "" {
+		r.Error = d.snapshotError(op.Action, r)
 	}
 	if transportErr != nil {
 		d.Connection = "offline"
@@ -320,6 +357,9 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 			d.Pending = nil
 		}
 		if r.Error == "" {
+			if op.Action == "reply" && op.Mode == "develop" && op.Base != "" && r.Mode == "develop" && r.Base == op.Base {
+				d.DevelopBase = op.Base
+			}
 			d.Last = r
 			if r.Status != "missing" && (d.Pending == nil || d.Pending.Action != "stop" ||
 				r.Intent == d.Pending.Intent && (r.Stopped || r.Status == "stopped")) {
@@ -329,6 +369,14 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	}
 	if err := writeJSON(path, d); err != nil {
 		return err
+	}
+	if transportErr == nil && r.Error == "" {
+		switch action {
+		case "collect":
+			return collect(dir, s, d)
+		case "confirm":
+			return confirm(dir, s, d, a[2])
+		}
 	}
 	if printResult {
 		pending := ""
@@ -356,3 +404,22 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 }
 
 func stopIntent(s string) bool { return s == "pause" || s == "cancel" || s == "abandon" }
+
+func taskOptions(q *remoteRequest, args []string) ([]string, error) {
+	f := flags("remote")
+	var paths []string
+	f.StringVar(&q.Mode, "mode", "", "")
+	f.StringVar(&q.Check, "check", "", "")
+	if q.Action == "submit" {
+		f.Func("attach", "", func(p string) error { paths = append(paths, p); return nil })
+	} else {
+		f.StringVar(&q.Base, "base", "", "")
+	}
+	if err := f.Parse(args); err != nil {
+		return nil, err
+	}
+	if len(f.Args()) != 0 || q.Action == "submit" && q.Mode == "" || q.Mode != "" && q.Mode != "develop" && q.Mode != "verify" || q.Check != "" && q.Mode != "verify" || q.Base != "" && !fullCommit.MatchString(q.Base) {
+		return nil, errors.New("expected --mode develop|verify, optional --check NAME for verify")
+	}
+	return paths, nil
+}

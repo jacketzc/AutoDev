@@ -54,7 +54,7 @@ def test_remote(binary):
             def invoke(*args,ok=True):
                 p = subprocess.run([binary,*args],env=env,cwd=repo,capture_output=True,text=True,timeout=25)
                 assert (p.returncode==0)==ok,(args,p.stdout,p.stderr)
-                return json.loads(p.stdout) if p.stdout.startswith("{") else p.stderr
+                return json.loads(p.stdout) if p.stdout.startswith(("{","[")) else p.stderr
             def remote(*args,**kw):
                 return invoke("remote",*args,**kw)
             remote("add","-oProxyCommand=x",ok=False)
@@ -71,6 +71,196 @@ def test_remote(binary):
                 session = (set(sessions.glob("*"))-before).pop().name
                 env["AUTODEV_SESSION"] = session
                 return session
+            def observed(marker):
+                deadline = time.monotonic() + 20
+                while not marker.exists():
+                    assert time.monotonic() < deadline, marker
+                    time.sleep(.02)
+
+            def advance_failure():
+                session = new_session()
+                tree = sessions/session/"integration"
+                def run(path, *args):
+                    return git("-C",str(path),*args)
+                (tree/".gitignore").write_text("build/\n")
+                run(tree,"add",".gitignore")
+                run(tree,"commit","-qm","ignore artifacts")
+                initial = run(tree,"rev-parse","HEAD")
+                name = "advance"
+                remote("submit",peer,name,initial,"TOOLS","--mode","develop")
+                done = invoke("agent","wait","remote:"+name)[0]["Last"]
+                assert done["Outcome"]=="done",done
+                data = other/"data"/"autodev"
+                received = data/"sessions"/done["Session"]
+                integration, worker = received/"integration", received/"trees"/name
+                baseline = received/"tasks"/(name+".base.json")
+                receipt = next(p for p in (data/"received").iterdir()
+                               if not p.suffix and json.loads(p.read_text())["Session"]==done["Session"])
+                (tree/"build").mkdir()
+                (tree/"build"/"sample.txt").write_text("tracked\n")
+                run(tree,"add","-f","build/sample.txt")
+                run(tree,"commit","-qm","track former output")
+                target = run(tree,"rev-parse","HEAD")
+                artifact = worker/"build"/"sample.txt"
+                artifact.parent.mkdir()
+                artifact.write_bytes(b"keep this build")
+                repair = ("reply",name,"increment","TOOLS REPAIR","--mode","develop","--base",target)
+                def snapshot():
+                    refs = []
+                    for path in (integration,worker):
+                        assert not run(path,"status","--porcelain=v1","--untracked-files=all")
+                        refs.append((run(path,"symbolic-ref","HEAD"),run(path,"rev-parse","HEAD")))
+                    return (refs,baseline.read_bytes(),receipt.read_bytes(),
+                            set((received/"runs").iterdir()),(other/"turns").read_bytes())
+                original = snapshot()
+                def rejected():
+                    error = remote(*repair,ok=False)["error"]
+                    after = snapshot()
+                    assert original==after,(error,original[0],after[0])
+                    assert remote("result",name)["last"]==done
+                rejected()
+                assert artifact.read_bytes()==b"keep this build"
+                artifact.unlink()
+
+                # Fail after the second checkout actually switched HEAD.
+                hook = other/"repos"/repo.name/".git"/"hooks"/"post-checkout"
+                hook.write_bytes(('#!/bin/sh\nif test "$2" = "'+target+'" && test "${PWD##*/}" = advance; then exit 1; fi\n').encode())
+                hook.chmod(0o755)
+                rejected()
+                hook.unlink()
+                remote(*repair)
+                updated = invoke("agent","wait","remote:"+name)[0]["Last"]
+                assert updated["Outcome"]=="done" and updated["Thread"]==done["Thread"],updated
+                assert json.loads(baseline.read_text())==target
+                assert remote(*repair)["last"]["Run"]==updated["Run"]
+                assert (other/"turns").read_bytes().splitlines()==original[-1].splitlines()+[done["Thread"].encode()]
+                env.pop("AUTODEV_SESSION")
+
+            def local_verify_order():
+                session = new_session()
+                marker = root/"verify-started"
+                command = ("git","verify","--",sys.executable,"-c",
+                           "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",str(marker))
+                gate = root/"verify-gate"
+                gate.mkdir()
+                shutil.copy2(tools/("codex.exe" if windows else "codex"),
+                             gate/("git.exe" if windows else "git"))
+                gated = dict(env, TEST_GIT=shutil.which("git"), TEST_VERIFY_GATE=str(gate),
+                             PATH=str(gate)+os.pathsep+env["PATH"])
+                # Freeze verify after internalContext loaded the original active session.
+                with subprocess.Popen([binary,*command],cwd=repo,env=gated,stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE,text=True) as pending:
+                    observed(gate/"loaded")
+                    invoke("stop",session)
+                    (gate/"release").touch()
+                    out,err = pending.communicate(timeout=20)
+                if not pending.returncode:
+                    invoke("agent","wait",json.loads(out)["id"])
+                assert pending.returncode and "pause" in json.loads(out)["error"],(out,err,marker.exists())
+                assert not marker.exists() and not any((sessions/session/"runs").iterdir())
+                invoke("resume",session)
+                hold = (*command[:5],command[5]+"; import time; time.sleep(30)",str(marker))
+                run = invoke(*hold)["id"]
+                observed(marker)
+                invoke("stop",session)
+                stopped = invoke("agent","wait","--timeout","12s",run)
+                assert stopped[0]["Result"]["Stopped"],stopped
+                marker.unlink()
+                invoke("resume",session)
+                run = invoke(*command)["id"]
+                assert invoke("agent","wait",run)[0]["Result"]["Exit"]==0 and marker.exists()
+                marker.unlink()
+                env.pop("AUTODEV_SESSION")
+                for intent in ("cancel","abandon","complete"):
+                    session = new_session()
+                    if intent=="complete":
+                        invoke("session","record","--kind","complete","--text","done")
+                    else:
+                        invoke("stop","--"+intent,session)
+                    assert intent in invoke(*command,ok=False)["error"]
+                    assert not marker.exists() and not any((sessions/session/"runs").iterdir())
+                    env.pop("AUTODEV_SESSION")
+
+            def paused_products():
+                session = new_session()
+                marker = root/"checks"
+                check = [sys.executable,"-c","import sys; open(sys.argv[1],'a').write('checked\\n')",str(marker)]
+                policy.write_text(json.dumps({"Enabled":True,"Roots":[str(other/"repos")],
+                    "Checks":{"example.invalid/org/repo":{"once":check}}}))
+                def finish(name):
+                    state = invoke("agent","wait","remote:"+name)[0]["Last"]
+                    assert state["Outcome"]=="done",state
+                    return state
+                developed = {}
+                for name in ("uncollected","collected"):
+                    remote("submit",peer,name,base,"TOOLS","--mode","develop")
+                    developed[name] = finish(name)
+                collected = remote("collect","collected")
+                proof = sessions/session/"delegations"/"collected"/("product-"+collected["Run"]+".json")
+                saved = proof.read_bytes()
+                remote("submit",peer,"verified",base,"test","--mode","verify","--check","once")
+                verified = finish("verified")
+                local = invoke("git","verify","--",*check)["id"]
+                assert invoke("agent","wait",local)[0]["Result"]["Exit"]==0
+                pid = other/"turns.pid"
+                pid.unlink(missing_ok=True)
+                remote("submit",peer,"ongoing",base,"HOLD")
+                observed(pid)
+                before = (other/"turns").read_bytes()
+                paused = subprocess.run([binary,"stop",session],env=env,cwd=repo,
+                                        capture_output=True,text=True,timeout=40)
+                assert paused.returncode==0 or "pending confirmation" in paused.stderr,paused
+                deadline = time.monotonic()+20
+                while True:
+                    stopped = remote("status","ongoing")
+                    if not stopped["pending"]:
+                        break
+                    assert time.monotonic()<deadline,stopped
+                    time.sleep(.1)
+                assert stopped["last"]["Stopped"] and stopped["last"]["Status"]=="stopped"
+                invoke("resume",session)
+                for name in ("uncollected","collected","verified"):
+                    state = remote("result",name)["last"]
+                    assert state["Status"]=="finished" and state["Stopped"] and state["PauseID"]
+                    assert state["Intent"]=="pause" and state["Outcome"]=="done"
+                assert proof.read_bytes()==saved
+                # Re-read actual receiver evidence even when the controller has a cached success.
+                received = other/"data"/"autodev"/"sessions"
+                run = received/verified["Session"]/"runs"/verified["Run"]/"result.json"
+                original = run.read_bytes()
+                run.write_text(json.dumps(dict(json.loads(original),Exit=1)))
+                remote("confirm","verified",local,ok=False)
+                run.write_bytes(original)
+                confirmed = remote("confirm","verified",local)
+                assert confirmed["remote"]["Run"]==verified["Run"]
+                first = developed["uncollected"]
+                report = received/first["Session"]/"runs"/first["Review"]["Run"]/"result.json"
+                original = report.read_bytes()
+                stale = json.loads(original)
+                stale["Review"]["Verification"] = "changed evidence"
+                report.write_text(json.dumps(stale))
+                remote("collect","uncollected",ok=False)
+                report.write_bytes(original)
+                product = remote("collect","uncollected")
+                assert product["Intent"]=="pause" and product["Review"]["Verdict"]=="PASS"
+                integrate = ("git","integrate","--remote","collected")
+                dirty = received/collected["Session"]/"integration"/"unexpected"
+                dirty.touch()
+                invoke(*integrate,ok=False)
+                dirty.unlink()
+                proof.write_text(json.dumps(dict(collected,Run="different")))
+                invoke(*integrate,ok=False)
+                proof.write_bytes(saved)
+                remote("stop","verified","cancel")
+                remote("confirm","verified",local,ok=False)
+                remote("stop","uncollected","abandon")
+                remote("collect","uncollected",ok=False)
+                assert invoke(*integrate)["source"]==collected["Head"]
+                assert (other/"turns").read_bytes()==before
+                assert marker.read_text().splitlines()==["checked","checked"]
+                assert remote("result","ongoing")["last"]["Status"]=="stopped"
+                env.pop("AUTODEV_SESSION")
+
             session = new_session()
             task = "task-"+side
             def wait(status):
@@ -141,12 +331,6 @@ def test_remote(binary):
                 # Keep the original two-way smoke counts independent of the fault cases.
                 (other/"turns.pid").unlink()
                 session = new_session()
-
-                def observed(marker):
-                    deadline = time.monotonic() + 20
-                    while not marker.exists():
-                        assert time.monotonic() < deadline, marker
-                        time.sleep(.02)
 
                 def first(name, prompt="initial"):
                     nonlocal task
@@ -268,6 +452,147 @@ def test_remote(binary):
                     before_launch(resume)
                     unknown_start(resume)
                 env.pop("AUTODEV_SESSION")
+                session = new_session()
+                tree = sessions/session/"integration"
+                task = "platform"
+                def at(*args):
+                    return git("-C",str(tree),*args)
+                def change(name, text):
+                    (tree/name).write_text(text)
+                    at("add",name)
+                    at("commit","-qm","local work")
+                    return at("rev-parse","HEAD")
+                def wait_for(*ids):
+                    return invoke("agent","wait","--timeout","20s",*ids)
+                def worker(name):
+                    return invoke("agent","start","worker","--task",name,"--prompt","local change")["id"]
+                def count():
+                    return len((other/"turns").read_text().splitlines())
+
+                policy.write_text(json.dumps({"Enabled":True,"Roots":[str(other/"repos")],
+                    "Checks":{"example.invalid/org/repo":{
+                        "test":[sys.executable,"check.py"],
+                        "bad":[sys.executable,"-c","open('check.py','a').write('# corrupt')"]}}}))
+                change(".gitignore","build/\n")
+                start = change("check.py", "from pathlib import Path\n"
+                    "assert Path('platform.txt').exists() and Path('controller.txt').exists()\n"
+                    "Path('build').mkdir(exist_ok=True)\nPath('build/proof').touch()\n")
+                spec = repo/"spec.txt"
+                spec.write_bytes(b"z"*(1024*1024+1))
+                submit = ("submit",peer,task,start,"ASK_M2","--mode","develop","--attach","spec.txt")
+                remote(*submit[:-1],"../spec.txt",ok=False)
+                if not windows:
+                    (repo/"link").symlink_to(spec)
+                    remote(*submit[:-1],"link",ok=False)
+                before = count()
+                (other/"truncate").touch()
+                remote(*submit,ok=False)
+                assert count()==before and remote("status",task)["last"]["Status"]=="missing"
+                remote(*submit)
+                q = wait_for("remote:"+task)[0]["Last"]
+                assert q["Outcome"]=="question" and q["Head"]==start,q
+                assert invoke("status",session)["remote_attention"][task]=="question"
+                assert remote(*submit)["last"]["Run"]==q["Run"]
+                remote(*submit[:6],"verify",*submit[7:],ok=False)
+                spec.write_text("different")
+                remote(*submit,ok=False)
+                assert count()==before+1
+                spec.unlink()
+                local = worker("controller")
+                answer = ("reply",task,"answer","TOOLS Windows")
+                remote(*answer)
+                both = wait_for(local,"remote:"+task)
+                assert both[0]["Result"]["Exit"]==0,both
+                result = both[1]["Last"]
+                assert result["Thread"]==q["Thread"] and result["Outcome"]=="done",result
+                assert remote(*answer)["last"]["Run"]==result["Run"]
+                assert not remote("result",task)["same_candidate"]
+                invoke("git","integrate","--from",local,"--reason","isolated fixture")
+                review_record = other/"data"/"autodev"/"sessions"/q["Session"]/"runs"/result["Review"]["Run"]/"run.json"
+                saved = review_record.read_bytes()
+                wrong = json.loads(saved)
+                wrong["Base"] = base
+                review_record.write_text(json.dumps(wrong))
+                remote("collect",task,ok=False)
+                assert remote("status",task)["last"]["Outcome"]=="blocked"
+                review_record.write_bytes(saved)
+                product = remote("collect",task)
+                assert remote("collect",task)==product
+                assert (other/"actions").read_text().splitlines().count("export")==1
+                proof = sessions/session/"delegations"/task/("product-"+product["Run"]+".json")
+                wrong = json.loads(proof.read_text())
+                wrong["Review"]["Head"] = base
+                proof.write_text(json.dumps(wrong))
+                invoke("git","integrate","--remote",task,ok=False)
+                remote("collect",task)
+                candidate = invoke("git","integrate","--remote",task)["integrated"]
+                assert invoke("git","integrate","--remote",task)["already_integrated"]==candidate
+                assert candidate not in (start,result["Head"])
+                assert git("rev-parse","HEAD")==base
+                remote("reply",task,"D","run test","--base",candidate,"--mode","verify","--check","test")
+                local = invoke("git","verify","--",sys.executable,"check.py")["id"]
+                both = wait_for(local,"remote:"+task)
+                assert both[1]["Last"]["Session"]==q["Session"],both
+                proof = remote("confirm",task,local)
+                assert proof["commit"]==candidate and proof["tree"]==at("rev-parse","HEAD^{tree}")
+                assert proof["local_exit"]==proof["remote"]["Exit"]==0
+                assert count()==before+2
+                print("M2 verified",json.dumps(proof),flush=True)
+                (other/"slow").touch()
+                then = time.monotonic()
+                assert invoke("agent","wait","--any","remote:"+task,local)["ID"]==local
+                assert invoke("agent","wait","--timeout","200ms","remote:"+task)["timed_out"]
+                assert time.monotonic()-then<5
+                (other/"slow").unlink()
+                uploads = (other/"uploads").read_text()
+                remote("submit",peer,"forbidden",candidate,"test","--mode","verify","--check","unapproved",ok=False)
+                task = "verify-only"
+                remote("submit",peer,task,candidate,"test","--mode","verify","--check","test")
+                assert wait_for("remote:"+task)[0]["Last"]["Outcome"]=="done"
+                assert (other/"uploads").read_text()==uploads
+                remote("reply",task,"upgrade","edit","--mode","develop",ok=False)
+                remote("reply",task,"bad","test","--mode","verify","--check","bad")
+                failed = wait_for("remote:"+task)[0]["Last"]
+                assert failed["Status"]=="failed" and "source changed" in failed["Issue"],failed
+                remote("confirm",task,local,ok=False)
+                assert count()==before+2
+                remote("reply",task,"inspect","VERIFY_M2","--mode","verify")
+                inspected = wait_for("remote:"+task)[0]["Last"]
+                assert inspected["Outcome"]=="done" and candidate in inspected["Message"]
+                task = "platform"
+                remote("reply",task,"defect","test","--base",candidate,"--mode","verify","--check","bad")
+                assert wait_for("remote:"+task)[0]["Last"]["Status"]=="failed"
+                repair = ("reply",task,"repair","TOOLS REPAIR","--base",candidate,"--mode","develop")
+                remote(*repair)
+                corrected = wait_for("remote:"+task)[0]["Last"]
+                assert corrected.get("Outcome")=="done" and corrected["Thread"]==q["Thread"],corrected
+                assert remote(*repair)["last"]["Run"]==corrected["Run"]
+                ledger = other/"data"/"autodev"/"sessions"/q["Session"]/"tasks"/"platform.json"
+                assert len(json.loads(ledger.read_text())["Rounds"])==1
+                assert remote("collect",task)["Base"]==candidate
+                candidate = invoke("git","integrate","--remote",task)["integrated"]
+                assert (tree/"platform.txt").read_text().strip()=="repair"
+                task = "conflict"
+                remote("submit",peer,task,candidate,"TOOLS","--mode","develop")
+                prior = change("conflict.txt","concurrent\n")
+                assert wait_for("remote:"+task)[0]["Last"]["Outcome"]=="done"
+                remote("collect",task)
+                invoke("git","integrate","--remote",task,ok=False)
+                assert at("ls-files","-u")
+                (tree/"conflict.txt").write_text("combined work\n")
+                at("add","conflict.txt")
+                at("commit","-qm","resolve conflict")
+                revision = at("rev-parse","HEAD")
+                resolve = ("git","integrate","--remote",task,"--resolved",revision)
+                invoke(*resolve,ok=False)
+                review = invoke("agent","start","reviewer","--base",prior,"--head",revision,"--prompt","resolution")["id"]
+                wait_for(review)
+                assert invoke(*resolve,"--review",review)["integrated"]==revision
+                remote("confirm","platform",local,ok=False)
+                env.pop("AUTODEV_SESSION")
+                advance_failure()
+                local_verify_order()
+                paused_products()
             remote("remove",peer)
             assert peer not in remote("list")
     print("AutoDev remote smoke passed (mock SSH and Codex, real Git and Runners)")

@@ -17,7 +17,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-const version = "0.3.0.1"
+const version = "0.4.0"
 
 const (
 	codexAgent = "codex"
@@ -65,11 +65,13 @@ type Session struct {
 	Intent   string
 	Created  time.Time
 
-	Delegation string `json:",omitempty"`
-	PauseID    string `json:",omitempty"`
+	Delegation     string `json:",omitempty"`
+	DelegationMode string `json:",omitempty"`
+	PauseID        string `json:",omitempty"`
 }
 
 type Note struct {
+	Base, Review                  string `json:",omitempty"`
 	Time                          time.Time
 	Repo                          string `json:",omitempty"`
 	Kind, Task, Run, Commit, Text string
@@ -93,6 +95,7 @@ type Task struct {
 }
 
 type Run struct {
+	Mode                                                                  string `json:",omitempty"`
 	ID, Role, Task, Tree, Base, Head, Prompt, Resume, From, Model, Effort string
 	Repo                                                                  string `json:",omitempty"`
 	Image                                                                 string `json:",omitempty"`

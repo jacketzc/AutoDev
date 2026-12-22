@@ -2,6 +2,9 @@
 
 ## Unreleased / 未发布
 
+- Added Codex SSH delegation for parallel development, reviewed Git bundle collection, integration and verification of one commit on both hosts.
+- 新增 Codex SSH 跨平台并行开发、经审查的增量成果回收、统一集成和双端同提交验证。
+
 - Fixed Proxy startup and resume on Codex CLI 0.178.0 (#6). Existing sessions can resume with their original thread ID.
 - 修复 Codex CLI 0.178.0 下 Proxy 新建和恢复时因 `--add-dir` 检查失败而退出的问题（#6）。已有会话可继续使用原线程。
 

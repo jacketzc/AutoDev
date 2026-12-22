@@ -39,8 +39,9 @@ Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
 
 const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   remote list | remote check SSH_HOST
-  remote submit SSH_HOST ID FULL_COMMIT TEXT
-  remote status ID | remote result ID | remote reply ID REPLY_ID TEXT
+  remote submit SSH_HOST ID FULL_COMMIT TEXT [--mode develop|verify] [--attach FILE]... [--check NAME]
+  remote status ID | remote result ID | remote reply ID REPLY_ID TEXT [--base FULL_COMMIT] [--mode develop|verify] [--check NAME]
+  remote collect ID | remote confirm ID LOCAL_VERIFY_RUN
   remote stop ID [pause|cancel|abandon]
   repo add PATH
   repo list
@@ -53,8 +54,10 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   agent result RUN
   agent capture RUN [--commit-message MESSAGE -- PATH...]
                                      record the worker commit, or commit explicit paths and record it
-  agent wait [--any] [--timeout 15m] RUN...
+  agent wait [--any] [--timeout 15m] RUN_OR_remote:ID...
   agent stop RUN
+  git verify -- COMMAND ARGS...
+  git integrate --remote ID [--resolved COMMIT --review REVIEW_RUN | --retry]
   git integrate --from WORKER_RUN [--review REVIEW_RUN | --reason EVIDENCE]
   git integrate --from WORKER_RUN ... [--resolved COMMIT | --retry]
   session record --kind requirement|disposition|acceptance|delivery|pause|complete --text TEXT [--task NAME] [--run RUN] [--commit COMMIT]
@@ -107,6 +110,9 @@ func dispatch(args []string) error {
 		if _, s, err := sessionID(id); err == nil && s.Delegation != "" {
 			if len(args) == 0 {
 				return errors.New("nested session forbidden")
+			}
+			if s.DelegationMode == "verify" && (args[0] == "git" || args[0] == "session" || args[0] == "agent" && len(args) > 1 && args[1] != "status" && args[1] != "result") {
+				return errors.New("Verify does not authorize development")
 			}
 			switch args[0] {
 			case "tools", "agent", "git", "status", "--version":
@@ -659,6 +665,9 @@ func recordProxyID(dir, id string) (Session, error) {
 func recoveryContext(dir string, s Session) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nUse repo list to locate the session integration worktrees.\nThis is a replacement for Proxy thread %s. Use actual records in %s. Do not recreate tasks, rerun completed Git operations, or restart canceled work.", s.Proxy, dir)
+	for id, outcome := range remoteAttention(dir) {
+		fmt.Fprintf(&b, "\nRemote %s has %s. Read remote result before replying.", id, outcome)
+	}
 	for _, n := range integrations(dir) {
 		if (n.Kind == "requirement" || n.Kind == "acceptance" || n.Kind == "pause") && b.Len() < 12000 {
 			repo := n.Repo
@@ -714,7 +723,7 @@ func inspect(dir string, s Session) error {
 			allowances[task.ID] = authorizedRemedies(task, used)
 		}
 	}
-	return emit(map[string]any{"delegations": subdirs(filepath.Join(dir, "delegations")), "remedy_allowances": allowances, "session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
+	return emit(map[string]any{"remote_attention": remoteAttention(dir), "delegations": subdirs(filepath.Join(dir, "delegations")), "remedy_allowances": allowances, "session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
 }
 
 func stopSession(dir string, s Session, intent string) error {
@@ -738,7 +747,7 @@ func stopSession(dir string, s Session, intent string) error {
 	var issues []error
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
-		if err == nil && (r.Role == "worker" || r.Role == "reviewer" || r.Role == "desktop" || r.Role == "proxy") {
+		if err == nil && (r.Role == "worker" || r.Role == "reviewer" || r.Role == "desktop" || r.Role == "proxy" || r.Role == "verify") {
 			err = stopRun(dir, r, intent)
 		}
 		if err != nil {

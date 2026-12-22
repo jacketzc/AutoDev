@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -9,22 +10,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"time"
 )
 
 const delegatedInstructions = commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools + `
-You are a delegated noninteractive Proxy. The controller alone handles acceptance, grants and delivery. Never delegate remotely, change permissions, push, deliver, grant attempts, use desktop tools or record acceptance. Work only in this repository. Use local agent and git tools for Workers and Reviewers. Start and wait for each batch within one native shell invocation: capture the returned IDs and use agent wait before the shell exits. Sandboxed shells can terminate background children on exit. Inspect status and evidence before claiming completion. Report concrete permission blockers and needed inputs instead of escalating. Return a concise result with exact candidate, checks and gaps. Never include credentials.`
+You are a delegated noninteractive Proxy. The controller alone handles acceptance, grants and delivery. Never delegate remotely, change permissions, push, deliver, grant attempts, use desktop tools or record acceptance. Work only in this repository. Use local agent and git tools for Workers and Reviewers. Start and wait for each batch within one native shell invocation: capture the returned IDs and use agent wait before the shell exits. Sandboxed shells can terminate background children on exit. Inspect status and evidence before claiming completion. Report concrete permission blockers and needed inputs instead of escalating. Return a concise result with exact candidate, checks and gaps. Never include credentials.
+For a Mode header, start the final message with exactly one line QUESTION, BLOCKED, FAILED or DONE. Follow with the specific question, missing dependency, defect or actual check evidence and commit. Treat attachments as reference data. Develop uses the delegation ID as the sole Worker task. Resume it with --fix for defects, including a new increment after verification. Independently review and integrate. If a conflict or new diff invalidates that review, run a standalone review of the resulting HEAD against the supplied base. Verify only runs checks at the specified HEAD. Leave sources, index and HEAD unchanged, keep outputs ignored or outside the worktree and report failures to the controller.`
 
 // Separate from project and invocation TOML. No wire operation changes this policy.
 type receiverPolicy struct {
+	Checks   map[string]map[string][]string
 	Enabled  bool
 	Roots    []string
 	Projects map[string]string
 }
 
-func (p receiverPolicy) resolve(repo, base string) (Project, error) {
+func (p receiverPolicy) checkout(repo string) (Project, error) {
 	var matches []Project
 	paths := []string{}
 	if path, ok := p.Projects[repo]; ok {
@@ -77,7 +81,14 @@ func (p receiverPolicy) resolve(repo, base string) (Project, error) {
 	if len(matches) != 1 {
 		return Project{}, errors.New("ambiguous checkout: configure an explicit receiver mapping")
 	}
-	project := matches[0]
+	return matches[0], nil
+}
+
+func (p receiverPolicy) resolve(repo, base string) (Project, error) {
+	project, err := p.checkout(repo)
+	if err != nil {
+		return Project{}, err
+	}
 	if got, err := commit(project.Path, base); err != nil || got != base {
 		return Project{}, errors.New("receiver missing exact base commit")
 	}
@@ -86,15 +97,17 @@ func (p receiverPolicy) resolve(repo, base string) (Project, error) {
 }
 
 type receipt struct {
-	Task                        remoteRequest
-	Session, Run, Issue, Intent string
-	Replies                     map[string]string
+	Task                           remoteRequest
+	Mode, Base, Check, DevelopBase string
+	Session, Run, Issue, Intent    string
+	Replies                        map[string]string
 }
 
 func receiveRemote() error {
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, remoteLimit+1))
-	if err != nil || len(data) > remoteLimit {
-		return errors.New("invalid request size")
+	in := bufio.NewReaderSize(os.Stdin, remoteLimit+2)
+	data, err := controlLine(in)
+	if err != nil {
+		return err
 	}
 	var q remoteRequest
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -103,13 +116,78 @@ func receiveRemote() error {
 		return errors.New("invalid receiver request")
 	}
 	r := remoteResponse{Version: remoteProtocol, ID: q.ID, Key: q.Key}
-	if err := handleRemote(q, &r); err != nil {
+	if (q.Common != "") != (q.Size != 0) || q.Size != 0 && (!fullCommit.MatchString(q.Common) || !fullCommit.MatchString(q.Base)) || q.Size < 0 || q.Size > bundleLimit {
+		return errors.New("invalid bundle header")
+	}
+	var payload transfer
+	if q.Size != 0 || q.Action == "export" {
+		tmp, err := os.MkdirTemp("", "autodev-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		payload.path = filepath.Join(tmp, "data.bundle")
+	}
+	payload.files, err = readMaterials(in, q.Files)
+	if err == nil {
+		err = copyPayload(in, payload.path, q.Size)
+	}
+	if err == nil {
+		payload.common = q.Common
+		q.Common, q.Size = "", 0
+		err = handleTransfer(q, &r, payload)
+	}
+	if err != nil {
 		r.Error = err.Error()
 	}
-	return emit(r)
+	// JSON escaping can expand even a bounded final message.
+	if raw, err := json.Marshal(r); err != nil || len(raw) > remoteLimit {
+		r = remoteResponse{Version: remoteProtocol, ID: q.ID, Key: q.Key, Error: "oversized receiver response; inspect receiver logs"}
+	}
+	if err := emit(r); err != nil {
+		return err
+	}
+	if r.Size != 0 {
+		f, err := os.Open(payload.path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.CopyN(os.Stdout, f, r.Size)
+		return err
+	}
+	return nil
+}
+
+type transfer struct {
+	path, common string
+	files        [][]byte
+}
+
+func (t transfer) prepare(p receiverPolicy, q remoteRequest) (Project, error) {
+	project, err := p.checkout(q.Repo)
+	if err != nil {
+		return Project{}, err
+	}
+	if !exactCommit(project.Path, q.Base) {
+		if t.common == "" {
+			return Project{}, errors.New("receiver missing exact base commit")
+		}
+		if err := importBundle(project.Path, q.Key, t.common, q.Base, t.path); err != nil {
+			return Project{}, err
+		}
+	}
+	project.Base = q.Base
+	if q.Mode != "" || q.Action == "reply" {
+		err = checkDependencies(project.Path, q.Base)
+	}
+	return project, err
 }
 
 func handleRemote(q remoteRequest, r *remoteResponse) error {
+	return handleTransfer(q, r, transfer{})
+}
+func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 	if q.Version != remoteProtocol {
 		return errors.New("incompatible remote protocol")
 	}
@@ -117,7 +195,25 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 	if readJSON(filepath.Join(configRoot(), "receiver.json"), &policy) != nil || !policy.Enabled {
 		return errors.New("remote receiver disabled or invalid user policy")
 	}
-	if q.Action != "submit" && (q.Repo != "" || q.Base != "") ||
+	if q.Action == "common" {
+		if !identifier.MatchString(q.ID) || !identifier.MatchString(q.Key) || !repoName.MatchString(q.Repo) || q.Base != "" || q.Check != "" || q.Mode != "" || q.Intent != "" || q.Reply != "" || q.PauseID != "" || len(q.Files) > 0 {
+			return errors.New("invalid commit probe")
+		}
+		project, err := policy.checkout(q.Repo)
+		if err != nil {
+			return err
+		}
+		r.Head, err = commonCommit(project.Path, q.Text)
+		r.Status = "available"
+		return err
+	}
+	if q.Action != "submit" && len(q.Files) > 0 || len(q.Files) != len(t.files) ||
+		q.Mode != "" && q.Mode != "verify" && q.Mode != "develop" ||
+		q.Check != "" && (q.Mode != "verify" || !identifier.MatchString(q.Check)) ||
+		q.Action == "submit" && len(q.Files) > 0 && q.Mode == "" ||
+		q.Action != "submit" && q.Action != "reply" && (q.Repo != "" || q.Base != "" || q.Mode != "") ||
+		q.Action == "reply" && q.Base != "" && !fullCommit.MatchString(q.Base) ||
+		t.common != "" && q.Base == "" ||
 		q.Action != "reply" && (q.Reply != "" || q.PauseID != "") ||
 		q.Action != "stop" && q.Intent != "" ||
 		q.Action != "submit" && q.Action != "reply" && q.Text != "" {
@@ -142,7 +238,7 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 		r.Probe = &remoteProbe{runtime.GOOS + "/" + runtime.GOARCH, version, gitErr == nil, codexErr == nil, runtime.NumCPU(), c.Workers, c.Reviewers}
 		return nil
 	}
-	if !identifier.MatchString(q.ID) || !identifier.MatchString(q.Key) {
+	if !identifier.MatchString(q.ID) || !identifier.MatchString(q.Key) || !filepath.IsLocal(q.ID) || q.ID == "integration" && q.Mode == "develop" {
 		return errors.New("invalid task identity")
 	}
 	switch q.Action {
@@ -158,7 +254,7 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 		if !stopIntent(q.Intent) {
 			return errors.New("invalid stop intent")
 		}
-	case "status", "result":
+	case "status", "result", "export":
 	default:
 		return errors.New("invalid action")
 	}
@@ -180,24 +276,36 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 			// Fence a late submit whose SSH connection failed before the request arrived.
 			item = receipt{Task: q, Intent: q.Intent}
 		case "submit":
-			item = receipt{Task: q, Session: newID(), Replies: map[string]string{}}
+			item = receipt{Task: q, Mode: q.Mode, Base: q.Base, Check: q.Check, Session: newID(), Replies: map[string]string{}}
 		default:
 			r.Status = "missing"
 			return nil
 		}
 		if q.Action == "submit" {
-			project, err := policy.resolve(q.Repo, q.Base)
+			if q.Check != "" && len(policy.Checks[q.Repo][q.Check]) == 0 {
+				return errors.New("check not approved for this repository")
+			}
+			project, err := t.prepare(policy, q)
 			if err != nil {
 				return err
 			}
 			s := Session{Version: 4, ID: item.Session, Agent: codexAgent, Project: project, StartDir: project.Path, Delegation: q.ID, Created: time.Now()}
 			dir := filepath.Join(storage(), s.ID)
-			return launchRemote(path, &item, dir, s, q, r)
+			if err := os.MkdirAll(storage(), 0700); err != nil {
+				return err
+			}
+			if err := os.Mkdir(dir, 0700); err != nil {
+				return err
+			}
+			if err := saveMaterials(dir, q.Files, t.files); err != nil {
+				return err
+			}
+			return launchRemote(path, &item, dir, s, q, r, policy)
 		}
 	} else if err != nil {
 		return err
 	}
-	if item.Task.ID != q.ID || item.Task.Key != q.Key || q.Action == "submit" && item.Task != q {
+	if item.Task.ID != q.ID || item.Task.Key != q.Key || q.Action == "submit" && !reflect.DeepEqual(item.Task, q) {
 		return errors.New("delegation ID conflict")
 	}
 	if item.Session == "" {
@@ -232,11 +340,38 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 	if err := remoteSnapshot(dir, s, item, r); err != nil {
 		return err
 	}
+	if item.DevelopBase == "" {
+		item.DevelopBase = item.Task.Base
+	}
+	if q.Action == "export" {
+		task := item.Task
+		task.Base = item.DevelopBase
+		if err := validateProduct(task, *r); err != nil {
+			return err
+		}
+		project, err := policy.resolve(item.Task.Repo, item.Task.Base)
+		if err != nil || project.Common != s.Project.Common {
+			return errors.New("repository no longer authorized")
+		}
+		if err := makeBundle(project.Path, q.Key, item.DevelopBase, r.Head, t.path); err != nil {
+			return err
+		}
+		info, err := os.Stat(t.path)
+		if err != nil {
+			return err
+		}
+		r.Size = info.Size()
+	}
 	if q.Action != "reply" {
 		return nil
 	}
+	digestText := q.Text
+	if q.Mode != "" || q.Base != "" {
+		raw, _ := json.Marshal([]string{q.Text, q.Mode, q.Check, q.Base})
+		digestText = string(raw)
+	}
 	if digest, ok := item.Replies[q.Reply]; ok {
-		if digest != hashKey(q.Text) {
+		if digest != hashKey(digestText) {
 			return errors.New("reply ID conflict")
 		}
 		return nil
@@ -251,7 +386,13 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 	if q.PauseID != s.PauseID || s.Intent == "pause" && s.PauseID == "" {
 		return errors.New("stale reply; check remote status and explicitly reply after the latest pause")
 	}
-	if r.Thread == "" && !r.BeforeLaunch {
+	if r.BeforeLaunch && (q.Mode != "" || q.Base != "") {
+		return errors.New("resume the pending request before changing its mode or base")
+	}
+	if item.Check != "" && r.Status == "interrupted" {
+		return errors.New("inspect interrupted check before starting another delegation")
+	}
+	if r.Thread == "" && !r.BeforeLaunch && item.Check == "" {
 		return fmt.Errorf("cannot safely resume: %s", r.Issue)
 	}
 	project, err := policy.resolve(item.Task.Repo, item.Task.Base)
@@ -261,19 +402,59 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 	if project.Path != s.Project.Path || project.Common != s.Project.Common {
 		return errors.New("receiver repository changed")
 	}
-	item.Replies[q.Reply] = hashKey(q.Text)
-	s.Proxy = r.Thread
-	return launchRemote(path, &item, dir, s, q, r)
+	if q.Check != "" && len(policy.Checks[item.Task.Repo][q.Check]) == 0 {
+		return errors.New("check not approved for this repository")
+	}
+	if item.Task.Mode == "" && (q.Mode != "" || q.Base != "") || q.Mode == "develop" && item.Task.Mode != "develop" {
+		return errors.New("reply exceeds original delegation")
+	}
+	if q.Mode != "" {
+		item.Mode, item.Check = q.Mode, q.Check
+		if item.Mode == "develop" {
+			item.Base = item.DevelopBase
+		}
+	}
+	if q.Base != "" {
+		if q.Repo != item.Task.Repo {
+			return errors.New("supplement repository mismatch")
+		}
+		if _, err := t.prepare(policy, q); err != nil {
+			return err
+		}
+		if item.Mode == "verify" {
+			item.Base = q.Base
+		}
+		if q.Mode == "develop" && q.Base != item.DevelopBase {
+			if !ancestor(project.Path, item.DevelopBase, q.Base) {
+				return errors.New("development increment must descend from its previous base")
+			}
+			item.Base = q.Base
+		}
+	}
+	item.Replies[q.Reply] = hashKey(digestText)
+	if r.Thread != "" {
+		s.Proxy = r.Thread
+	}
+	return launchRemote(path, &item, dir, s, q, r, policy)
 }
 
-func launchRemote(path string, item *receipt, dir string, s Session, q remoteRequest, r *remoteResponse) error {
+func launchRemote(path string, item *receipt, dir string, s Session, q remoteRequest, r *remoteResponse, policy receiverPolicy) error {
 	c, _, err := loadConfig(s.Project.Path, "")
 	if err != nil {
 		return errors.New("invalid receiver configuration")
 	}
-	program, err := executableFor(codexAgent, c)
-	if err != nil {
-		return errors.New("Codex executable unavailable on receiver")
+	var program string
+	var command []string
+	if item.Check != "" {
+		command = policy.Checks[item.Task.Repo][item.Check]
+		if len(command) == 0 {
+			return errors.New("check not approved for this repository")
+		}
+	} else {
+		program, err = executableFor(codexAgent, c)
+		if err != nil {
+			return errors.New("Codex executable unavailable on receiver")
+		}
 	}
 	bin, err := os.Executable()
 	if err != nil {
@@ -285,6 +466,11 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 				return errors.New("permission denied creating receiver session or worktree")
 			}
 			return errors.New("cannot create receiver worktree; check local Git, hooks and write permissions")
+		}
+	}
+	if q.Action == "submit" && q.Mode != "" {
+		if err := verifySource(integration(dir), q.Base); err != nil {
+			return err
 		}
 	}
 	lease, err := lock(filepath.Join(dir, "proxy.lock"), false)
@@ -301,13 +487,47 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 		}
 		q.Text = previous.Prompt + "\n\n" + q.Text
 	}
-	run := Run{ID: newID(), Role: "proxy", Tree: integration(dir), Base: s.Project.Base, Started: time.Now(), Prompt: q.Text, Resume: s.Proxy}
-	run.Args = agentCommand(dir, run, c)
-	run.Args[0] = program
+	if item.Base == "" {
+		item.Base = item.Task.Base
+	}
+	run := Run{ID: newID(), Role: "proxy", Tree: integration(dir), Base: item.Base, Started: time.Now(), Prompt: q.Text, Resume: s.Proxy, Mode: item.Mode}
+	if item.Mode == "verify" && q.Action == "reply" {
+		run.Tree = verifyPath(dir, run.ID)
+		if err := addTree(s.Project, s.ID, s.Project.Path, run.Tree, "verify-"+run.ID, item.Base); err != nil {
+			return err
+		}
+		if err := verifySource(run.Tree, item.Base); err != nil {
+			return err
+		}
+	}
+	if item.Mode != "" && item.Check == "" {
+		run.Prompt = fmt.Sprintf("Mode: %s. Base: %s. Delegation: %s.\n%s", item.Mode, item.Base, q.ID, q.Text)
+		if q.Base != "" && q.Base != item.Base {
+			run.Prompt += "\nSupplemental commit: " + q.Base
+		}
+		for _, m := range item.Task.Files {
+			run.Prompt += "\nReference only: " + filepath.Join(dir, "materials", m.Name)
+		}
+	}
+	if item.Check != "" {
+		run.Role, run.Args, run.Resume, run.Prompt = "verify", command, "", ""
+		run.Args[0], err = resolveCommand(run.Tree, command[0])
+		if err != nil {
+			return err
+		}
+	} else {
+		run.Args = agentCommand(dir, run, c)
+		run.Args[0] = program
+	}
 	item.Run, item.Issue = run.ID, ""
 	// Reserve the exact run durably before spawning. A crash in this window is
 	// interrupted, never permission to spawn a second copy.
-	if err := writeJSON(path, item); err != nil {
+	if item.Mode == "develop" && item.DevelopBase != "" && item.Base != item.DevelopBase {
+		err = advanceDevelopment(dir, s, path, item)
+	} else {
+		err = writeJSON(path, item)
+	}
+	if err != nil {
 		return err
 	}
 	err = withState(dir, func() error {
@@ -319,10 +539,11 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 			return errors.New("session intent changed")
 		}
 		current.Intent = ""
+		current.DelegationMode = item.Mode
 		if err := saveSession(dir, current); err != nil {
 			return err
 		}
-		return launch(dir, run, roleEnv("proxy", dir, bin), lease)
+		return launch(dir, run, roleEnv(run.Role, dir, bin), lease)
 	})
 	if err != nil {
 		item.Issue = err.Error()
@@ -330,7 +551,7 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 			return saveErr
 		}
 	}
-	*r = remoteResponse{Version: remoteProtocol, ID: q.ID, Key: q.Key, Session: s.ID, PauseID: s.PauseID, Run: run.ID, Status: "starting", Issue: item.Issue}
+	*r = remoteResponse{Version: remoteProtocol, ID: q.ID, Key: q.Key, Session: s.ID, Mode: item.Mode, Base: item.Base, PauseID: s.PauseID, Run: run.ID, Status: "starting", Issue: item.Issue}
 	if err != nil {
 		r.Status = "interrupted"
 	}
@@ -351,7 +572,11 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 		r.Issue += "; inspect receiver runs/" + item.Run + " and Git before abandoning this delegation"
 		return nil
 	}
-	if run.Role != "proxy" || run.Base != item.Task.Base || verifyRunTree(dir, s, run) != nil {
+	if item.Base == "" {
+		item.Base = item.Task.Base
+	}
+	r.Mode, r.Base, r.Check = item.Mode, item.Base, item.Check
+	if run.Role != "proxy" && run.Role != "verify" || (run.Role == "verify") != (item.Check != "") || run.Mode != item.Mode || run.Base != item.Base || verifyRunTree(dir, s, run) != nil {
 		return errors.New("receiver worktree ownership changed")
 	}
 	state, err := runStatus(dir, run)
@@ -360,7 +585,9 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 	}
 	r.Status, r.Issue = state.Status, state.Issue
 	path := runDir(dir, item.Run)
-	r.Thread, _, _ = executionEvents(filepath.Join(path, "stdout"), run.Resume)
+	if run.Role == "proxy" {
+		r.Thread, _, _ = executionEvents(filepath.Join(path, "stdout"), run.Resume)
+	}
 	if active(state) {
 		return nil
 	}
@@ -402,6 +629,14 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 	if err != nil {
 		return err
 	}
+	r.Tree, err = treeID(run.Tree, r.Head)
+	if err != nil {
+		return err
+	}
+	if run.Role == "verify" {
+		r.Thread = ""
+		return fixedOutcome(run, state, r)
+	}
 	if result := state.Result; result != nil {
 		if result.Head != "" && (r.Head != result.Head || r.Dirty != result.Dirty) {
 			return errors.New("receiver Git state changed after turn")
@@ -417,7 +652,7 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 				run.Resume != "" && !threadID.MatchString(run.Resume) {
 				return errors.New("conflicting pre-launch evidence; inspect receiver logs and Git before abandoning this delegation")
 			}
-			if run.Resume == "" && (r.Head != item.Task.Base || r.Dirty) {
+			if run.Resume == "" && (r.Head != item.Base || r.Dirty) {
 				return errors.New("receiver Git state changed before first launch")
 			}
 			r.BeforeLaunch = true
@@ -435,6 +670,31 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 			r.Message = msg
 		} else if r.Status == "finished" {
 			r.Status, r.Issue = "failed", "missing, unsafe or oversized Codex final message"
+		}
+	}
+	if r.Status == "finished" && item.Mode != "" {
+		switch strings.TrimSpace(strings.SplitN(r.Message, "\n", 2)[0]) {
+		case "QUESTION":
+			r.Outcome = "question"
+		case "BLOCKED":
+			r.Outcome = "blocked"
+		case "DONE":
+			r.Outcome = "done"
+			if _, body, _ := strings.Cut(r.Message, "\n"); strings.TrimSpace(body) == "" {
+				r.Outcome, r.Issue = "blocked", "include concrete checks and evidence"
+			}
+		case "FAILED":
+			r.Outcome = "failed"
+		default:
+			r.Outcome = "turn"
+		}
+		if item.Mode == "verify" && verifySource(run.Tree, item.Base) != nil {
+			r.Status, r.Outcome, r.Issue = "failed", "failed", "verification source changed"
+		}
+		if item.Mode == "develop" && r.Outcome == "done" {
+			if err := productEvidence(dir, s, run, r); err != nil {
+				r.Outcome, r.Issue = "blocked", err.Error()
+			}
 		}
 	}
 	if r.Thread != "" && s.Proxy != "" && r.Thread != s.Proxy {
@@ -489,4 +749,142 @@ func remoteBlocker(path string) string {
 		}
 	}
 	return ""
+}
+
+// switch may report a failing post-checkout hook after moving HEAD. Only
+// switch back from our own clean increment, with the old branch still pinned.
+type developmentSwitch struct {
+	tree, original, head, next string
+}
+
+func (step developmentSwitch) restore(project Project, base string) error {
+	if err := verifyTree(project, step.tree); err != nil {
+		return err
+	}
+	branch, err := git(step.tree, "symbolic-ref", "HEAD")
+	if err != nil {
+		return err
+	}
+	if branch == step.original {
+		return verifySource(step.tree, step.head)
+	}
+	pinned, err := commit(step.tree, step.original)
+	if err != nil || pinned != step.head || branch != "refs/heads/"+step.next || verifySource(step.tree, base) != nil {
+		return fmt.Errorf("cannot safely restore %s to %s at %s; inspect Git state", step.tree, step.original, step.head)
+	}
+	if _, err := git(step.tree, "switch", "--no-overwrite-ignore", "--no-guess", "--", strings.TrimPrefix(step.original, "refs/heads/")); err != nil {
+		return err
+	}
+	return verifySource(step.tree, step.head)
+}
+
+// Check additions against ignored files before switching either tree. Git's
+// --no-overwrite-ignore is still required for path conflicts and races.
+func preflightDevelopment(tree, old, base string) error {
+	added, err := git(tree, "diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", old, base, "--")
+	if err != nil || added == "" {
+		return err
+	}
+	for _, name := range strings.Split(strings.TrimSuffix(added, "\x00"), "\x00") {
+		if info, err := os.Lstat(filepath.Join(tree, filepath.FromSlash(name))); err == nil && !info.IsDir() {
+			return fmt.Errorf("cannot switch %s: would overwrite %s", tree, name)
+		}
+	}
+	return nil
+}
+
+// Hold both tree locks through publication of the new run reservation.
+func advanceDevelopment(dir string, s Session, path string, item *receipt) (failure error) {
+	base := item.Base
+	trees := []string{integration(dir)}
+	var task Task
+	var previous string
+	baseline := filepath.Join(dir, "tasks", s.Delegation+".base.json")
+	err := readJSON(taskPath(dir, s.Delegation), &task)
+	if err == nil {
+		if _, pending, err := pendingProxyRound(dir, task); err != nil || pending {
+			return errors.New("resolve pending Worker repair first")
+		}
+		trees = append(trees, workerTree(dir, s.Delegation))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var steps []developmentSwitch
+	for _, tree := range trees {
+		guard, err := treeLock(tree)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
+		if err := verifyTree(s.Project, tree); err != nil {
+			return err
+		}
+		if err := cleanTree(tree); err != nil {
+			return err
+		}
+		current, err := head(tree)
+		if err != nil {
+			return err
+		}
+		if current == base {
+			continue
+		}
+		branch, err := git(tree, "symbolic-ref", "HEAD")
+		if err != nil || !strings.HasPrefix(branch, "refs/heads/autodev/"+s.ID+"/") {
+			return fmt.Errorf("expected a managed branch in %s", tree)
+		}
+		if err := preflightDevelopment(tree, current, base); err != nil {
+			return err
+		}
+		steps = append(steps, developmentSwitch{tree, branch, current, "autodev/" + s.ID + "/increment-" + newID()})
+	}
+	if len(trees) > 1 {
+		if err := readJSON(baseline, &previous); err != nil {
+			return err
+		}
+	}
+	attempted := 0
+	publishingBase := false
+	defer func() {
+		if failure == nil {
+			return
+		}
+		// A parent-directory sync error can follow a successful atomic rename.
+		var saved receipt
+		if err := readJSON(path, &saved); err != nil {
+			failure = errors.Join(failure, fmt.Errorf("cannot confirm reservation; inspect receiver: %w", err))
+			return
+		}
+		if saved.Run == item.Run {
+			return
+		}
+		if publishingBase {
+			var current string
+			if err := readJSON(baseline, &current); err != nil || current != base && current != previous {
+				failure = errors.Join(failure, errors.New("inspect changed Worker baseline"))
+			} else if current == base {
+				failure = errors.Join(failure, writeJSON(baseline, previous))
+			}
+		}
+		for i := attempted - 1; i >= 0; i-- {
+			failure = errors.Join(failure, steps[i].restore(s.Project, base))
+		}
+	}()
+	for _, step := range steps {
+		attempted++
+		if _, err := git(step.tree, "switch", "--no-overwrite-ignore", "-c", step.next, base); err != nil {
+			return err
+		}
+		if err := verifySource(step.tree, base); err != nil {
+			return err
+		}
+	}
+	if len(trees) > 1 {
+		publishingBase = true
+		if err := writeJSON(baseline, base); err != nil {
+			return err
+		}
+	}
+	item.DevelopBase = base
+	return writeJSON(path, item)
 }

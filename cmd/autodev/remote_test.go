@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -106,7 +107,7 @@ func TestRemoteReceiptConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	var saved receipt
-	if err := readJSON(path, &saved); err != nil || saved.Task != task || saved.Run != "reserved" {
+	if err := readJSON(path, &saved); err != nil || !reflect.DeepEqual(saved.Task, task) || saved.Run != "reserved" {
 		t.Fatal(saved, err)
 	}
 }
@@ -122,6 +123,36 @@ func TestRemotePermissionDiagnostic(t *testing.T) {
 	if err := os.Symlink(filepath.Join(path, "stderr"), filepath.Join(path, "message")); err == nil {
 		if msg, err := readRemoteMessage(path); err == nil || msg != "" {
 			t.Fatal("returned symlink target")
+		}
+	}
+}
+
+func TestPausedExecutionIdentity(t *testing.T) {
+	done := remoteResponse{Session: "session", Run: "run", Status: "finished", Outcome: "done", Head: "commit", Base: "base", Tree: "tree", Review: &reviewProof{Run: "review"}}
+	paused := done
+	paused.Intent, paused.PauseID, paused.Stopped = "pause", "fence", true
+	if !sameExecution(done, paused) {
+		t.Fatal("confirmed pause invalidated completion")
+	}
+	for name, alter := range map[string]func(*remoteResponse){
+		"cancel":      func(r *remoteResponse) { r.Intent = "cancel" },
+		"abandon":     func(r *remoteResponse) { r.Intent = "abandon" },
+		"unconfirmed": func(r *remoteResponse) { r.Stopped = false },
+		"no fence":    func(r *remoteResponse) { r.PauseID = "" },
+		"interrupted": func(r *remoteResponse) { r.Status = "stopped" },
+		"dirty":       func(r *remoteResponse) { r.Dirty = true },
+		"session":     func(r *remoteResponse) { r.Session = "other" },
+		"run":         func(r *remoteResponse) { r.Run = "other" },
+		"base":        func(r *remoteResponse) { r.Base = "other" },
+		"commit":      func(r *remoteResponse) { r.Head = "other" },
+		"tree":        func(r *remoteResponse) { r.Tree = "other" },
+		"review":      func(r *remoteResponse) { r.Review = &reviewProof{Run: "other"} },
+		"check":       func(r *remoteResponse) { r.Check = "other" },
+	} {
+		changed := paused
+		alter(&changed)
+		if sameExecution(done, changed) || sameExecution(changed, done) {
+			t.Errorf("accepted %s", name)
 		}
 	}
 }
