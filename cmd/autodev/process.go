@@ -246,7 +246,7 @@ func runProcess(dir, id string, arg string) error {
 			return err
 		}
 	}
-	result := Result{Exit: -1, BeforeLaunch: r.Role == "worker"}
+	result := Result{Exit: -1, BeforeLaunch: r.Role == "worker" || r.Role == "proxy"}
 	defer func() {
 		result.Finished = time.Now()
 		if err := writeJSON(filepath.Join(path, "result.json"), result); err != nil {

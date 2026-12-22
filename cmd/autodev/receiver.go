@@ -118,7 +118,7 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 		return errors.New("remote receiver disabled or invalid user policy")
 	}
 	if q.Action != "submit" && (q.Repo != "" || q.Base != "") ||
-		q.Action != "reply" && q.Reply != "" ||
+		q.Action != "reply" && (q.Reply != "" || q.PauseID != "") ||
 		q.Action != "stop" && q.Intent != "" ||
 		q.Action != "submit" && q.Action != "reply" && q.Text != "" {
 		return errors.New("unexpected action arguments")
@@ -204,7 +204,7 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 		if q.Action == "stop" {
 			item.Intent = q.Intent
 		}
-		r.Intent, r.Status = item.Intent, "stopped"
+		r.Intent, r.Status, r.Stopped = item.Intent, "stopped", true
 		return writeJSON(path, item)
 	}
 	dir, s, err := sessionID(item.Session)
@@ -218,7 +218,10 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 		if err := stopSession(dir, s, q.Intent); err != nil {
 			return err
 		}
-		s.Intent = q.Intent
+		s, err = loadSession(dir)
+		if err != nil {
+			return err
+		}
 	}
 	if q.Action != "stop" {
 		name, err := remoteRepo(s.Project.Path)
@@ -241,8 +244,15 @@ func handleRemote(q remoteRequest, r *remoteResponse) error {
 	if r.Status != "finished" && r.Status != "stopped" && r.Status != "failed" && r.Status != "interrupted" {
 		return errors.New("previous execution still active")
 	}
-	if r.Thread == "" || s.Intent != "" && s.Intent != "pause" {
-		return errors.New("cannot resume without verified thread and resumable intent")
+	if s.Intent != "" && s.Intent != "pause" {
+		return errors.New("terminal delegation cannot resume")
+	}
+	// Keep the fence after resumption so older requests cannot become valid again.
+	if q.PauseID != s.PauseID || s.Intent == "pause" && s.PauseID == "" {
+		return errors.New("stale reply; check remote status and explicitly reply after the latest pause")
+	}
+	if r.Thread == "" && !r.BeforeLaunch {
+		return fmt.Errorf("cannot safely resume: %s", r.Issue)
 	}
 	project, err := policy.resolve(item.Task.Repo, item.Task.Base)
 	if err != nil {
@@ -282,6 +292,15 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 		return err
 	}
 	defer lease.Close()
+	if r.BeforeLaunch {
+		// The stopped turn never reached Codex. Carry its unconsumed request
+		// forward only on an explicit, fresh reply, preserving reply deduplication.
+		previous, err := loadRun(dir, item.Run)
+		if err != nil {
+			return err
+		}
+		q.Text = previous.Prompt + "\n\n" + q.Text
+	}
 	run := Run{ID: newID(), Role: "proxy", Tree: integration(dir), Base: s.Project.Base, Started: time.Now(), Prompt: q.Text, Resume: s.Proxy}
 	run.Args = agentCommand(dir, run, c)
 	run.Args[0] = program
@@ -296,7 +315,7 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 		if err != nil {
 			return err
 		}
-		if current.Intent != s.Intent {
+		if current.Intent != s.Intent || current.PauseID != s.PauseID {
 			return errors.New("session intent changed")
 		}
 		current.Intent = ""
@@ -311,7 +330,7 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 			return saveErr
 		}
 	}
-	*r = remoteResponse{Version: remoteProtocol, ID: q.ID, Key: q.Key, Session: s.ID, Run: run.ID, Status: "starting", Issue: item.Issue}
+	*r = remoteResponse{Version: remoteProtocol, ID: q.ID, Key: q.Key, Session: s.ID, PauseID: s.PauseID, Run: run.ID, Status: "starting", Issue: item.Issue}
 	if err != nil {
 		r.Status = "interrupted"
 	}
@@ -320,12 +339,16 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 
 func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) error {
 	r.Session, r.Run, r.Intent = s.ID, item.Run, s.Intent
+	if s.Intent == "" {
+		r.PauseID = s.PauseID
+	}
 	run, err := loadRun(dir, item.Run)
 	if err != nil {
 		r.Status, r.Issue = "interrupted", item.Issue
 		if r.Issue == "" {
-			r.Issue = "reserved execution missing; inspect receiver before retry"
+			r.Issue = "reserved execution missing"
 		}
+		r.Issue += "; inspect receiver runs/" + item.Run + " and Git before abandoning this delegation"
 		return nil
 	}
 	if run.Role != "proxy" || run.Base != item.Task.Base || verifyRunTree(dir, s, run) != nil {
@@ -360,21 +383,16 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 			}
 			return nil
 		}
-		if status.Status == "interrupted" && child.Started.After(run.Started) && s.Intent == "" {
+		if status.Status == "interrupted" && child.Started.After(run.Started) {
 			r.Issue = "interrupted " + child.Role + " " + id + ": " + status.Issue
 			r.Status = "interrupted"
 		}
 	}
-	if s.Intent != "" {
+	// Intent describes control, not the outcome of an already completed turn.
+	r.PauseID = s.PauseID
+	r.Stopped = s.Intent != ""
+	if r.Stopped && (state.Result == nil || state.Result.Stopped) {
 		r.Status = "stopped"
-	}
-	if r.Thread != "" && s.Proxy != "" && r.Thread != s.Proxy {
-		return errors.New("receiver thread mismatch")
-	}
-	if r.Thread != "" && s.Proxy == "" {
-		if _, err := recordProxyID(dir, r.Thread); err != nil {
-			return err
-		}
 	}
 	r.Head, err = head(run.Tree)
 	if err != nil {
@@ -389,9 +407,24 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 			return errors.New("receiver Git state changed after turn")
 		}
 		if result.Thread != r.Thread {
-			return errors.New("thread evidence changed")
+			return errors.New("thread evidence changed; inspect receiver logs and Git before abandoning this delegation")
 		}
-		if s.Intent == "" && (!successfulTurn(*result) || result.Issue != "") {
+		if result.BeforeLaunch && result.Stopped && s.Intent == "pause" {
+			info, statErr := os.Lstat(filepath.Join(path, "stdout"))
+			empty := errors.Is(statErr, os.ErrNotExist) || statErr == nil && info.Mode().IsRegular() && info.Size() == 0
+			if !empty || result.Exit != -1 || result.Error != "" || result.Thread != "" || result.Turn != "" ||
+				run.Resume != s.Proxy ||
+				run.Resume != "" && !threadID.MatchString(run.Resume) {
+				return errors.New("conflicting pre-launch evidence; inspect receiver logs and Git before abandoning this delegation")
+			}
+			if run.Resume == "" && (r.Head != item.Task.Base || r.Dirty) {
+				return errors.New("receiver Git state changed before first launch")
+			}
+			r.BeforeLaunch = true
+			r.Thread = run.Resume
+			r.Issue = "Codex did not start; use remote reply with a new reply ID to continue the pending request"
+		}
+		if r.Status == "finished" && (!successfulTurn(*result) || result.Issue != "") {
 			r.Status = "failed"
 			r.Issue = fmt.Sprintf("Codex exit %d: %s %s; inspect receiver runs/%s/stderr", result.Exit, result.Error, result.Issue, run.ID)
 			if reason := remoteBlocker(path); reason != "" {
@@ -404,6 +437,19 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 			r.Status, r.Issue = "failed", "missing, unsafe or oversized Codex final message"
 		}
 	}
+	if r.Thread != "" && s.Proxy != "" && r.Thread != s.Proxy {
+		return errors.New("receiver thread mismatch; inspect receiver logs and Git")
+	}
+	if r.Thread != "" && s.Proxy == "" {
+		if _, err := recordProxyID(dir, r.Thread); err != nil {
+			return err
+		}
+	}
+	if r.Thread == "" && !r.BeforeLaunch {
+		r.Issue = strings.TrimSpace(r.Issue + " No verified thread. Please inspect receiver runs/" + run.ID +
+			" and Git before using remote stop " + s.Delegation + " abandon. Do not retry automatically.")
+	}
+
 	return nil
 }
 

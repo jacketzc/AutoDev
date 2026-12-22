@@ -23,10 +23,14 @@ var fullCommit = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 var repoName = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9_.-]+)+$`)
 
 type remoteRequest struct {
+	PauseID                                          string `json:",omitempty"`
 	Version                                          int
 	Action, ID, Key, Repo, Base, Text, Reply, Intent string
 }
 type remoteResponse struct {
+	Stopped                                                                    bool   `json:",omitempty"`
+	PauseID                                                                    string `json:",omitempty"`
+	BeforeLaunch                                                               bool   `json:",omitempty"`
 	Version                                                                    int
 	ID, Key, Session, Run, Thread, Status, Head, Message, Issue, Intent, Error string `json:",omitempty"`
 	Dirty                                                                      bool
@@ -263,6 +267,10 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 		d.Pending = &q
 	} else if action == "reply" {
 		q.Text, q.Reply = a[3], a[2]
+		q.PauseID = d.Last.PauseID
+		if d.Last.Intent == "pause" && q.PauseID == "" {
+			return errors.New("missing pause confirmation; repeat remote stop after updating the receiver")
+		}
 		if d.Pending != nil && *d.Pending != q {
 			return errors.New("reconcile pending operation with remote status first")
 		}
@@ -314,7 +322,7 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 		if r.Error == "" {
 			d.Last = r
 			if r.Status != "missing" && (d.Pending == nil || d.Pending.Action != "stop" ||
-				r.Intent == d.Pending.Intent && r.Status == "stopped") {
+				r.Intent == d.Pending.Intent && (r.Stopped || r.Status == "stopped")) {
 				d.Pending = nil
 			}
 		}

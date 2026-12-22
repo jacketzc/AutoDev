@@ -723,6 +723,13 @@ func stopSession(dir string, s Session, intent string) error {
 		if err != nil {
 			return err
 		}
+		if current.Delegation != "" && intent == "pause" {
+			if current.Intent == "cancel" || current.Intent == "abandon" {
+				return errors.New("terminal delegation cannot be paused")
+			}
+			// Fence even a second pause that supersedes an in-flight resume.
+			current.PauseID = newID()
+		}
 		current.Intent = intent
 		return saveSession(dir, current)
 	}); err != nil {

@@ -65,10 +65,13 @@ def test_remote(binary):
             policy.write_text(json.dumps({"Enabled":True,"Roots":[str(other/"repos")]}))
             assert remote("check",peer)["Probe"]["Codex"]
             sessions = home/"data"/"autodev"/"sessions"
-            before = set(sessions.glob("*"))
-            invoke()
-            session = (set(sessions.glob("*"))-before).pop().name
-            env["AUTODEV_SESSION"] = session
+            def new_session():
+                before = set(sessions.glob("*"))
+                invoke()
+                session = (set(sessions.glob("*"))-before).pop().name
+                env["AUTODEV_SESSION"] = session
+                return session
+            session = new_session()
             task = "task-"+side
             def wait(status):
                 for _ in range(150):
@@ -134,6 +137,137 @@ def test_remote(binary):
             assert wait("stopped")["Intent"]=="cancel"
             assert len((other/"turns").read_text().splitlines())==4
             env.pop("AUTODEV_SESSION")
+            if side == "left":
+                # Keep the original two-way smoke counts independent of the fault cases.
+                (other/"turns.pid").unlink()
+                session = new_session()
+
+                def observed(marker):
+                    deadline = time.monotonic() + 20
+                    while not marker.exists():
+                        assert time.monotonic() < deadline, marker
+                        time.sleep(.02)
+
+                def first(name, prompt="initial"):
+                    nonlocal task
+                    task = name
+                    remote("submit",peer,task,base,prompt)
+
+                def late_reply():
+                    first("delayed")
+                    done = wait("finished")
+                    turns = (other/"turns").read_text()
+                    (other/"intercept").touch()
+                    assert remote("reply",task,"late","obsolete",ok=False)["connection"]=="offline"
+                    pause = remote("stop",task,"pause")
+                    assert not pause["pending"] and pause["last"]["Stopped"], pause
+                    (other/"deliver").touch()
+                    current = remote("status",task)["last"]
+                    assert current["Run"]==done["Run"] and current.get("Intent")=="pause", current
+                    assert json.loads((other/"delivered.json").read_bytes()).get("Error")
+                    assert (other/"turns").read_text()==turns
+                    # Even a reply issued after pause 1 must not resume pause 2.
+                    (other/"intercept").touch()
+                    remote("reply",task,"late2","obsolete",ok=False)
+                    pause2 = remote("stop",task,"pause")
+                    assert pause2["last"]["PauseID"]!=pause["last"]["PauseID"]
+                    (other/"deliver").touch()
+                    assert remote("status",task)["last"]["Run"]==done["Run"]
+                    remote("reply",task,"new","continue")
+                    assert wait("finished")["Thread"]==done["Thread"]
+                    (other/"deliver").touch()
+                    assert remote("status",task)["last"]["Message"]=="verified continue"
+                    remote("stop",task,"abandon")
+                    remote("reply",task,"forbidden","continue",ok=False)
+
+                def before_launch(resume):
+                    name = "early-resume" if resume else "early-first"
+                    if resume:
+                        first(name)
+                        original = wait("finished")
+                    (other/"arm").touch()
+                    if resume:
+                        remote("reply",task,"queued","unconsumed")
+                    else:
+                        first(name,"unconsumed")
+                    observed(other/"ready")
+                    (other/"ready").unlink()
+                    remote("stop",task)
+                    paused = wait("stopped")
+                    assert paused.get("BeforeLaunch"), paused
+                    if resume:
+                        assert paused["Thread"]==original["Thread"]
+                    # Contradictory native output must invalidate even a positive marker.
+                    path = other/"data"/"autodev"/"sessions"/paused["Session"]/"runs"/paused["Run"]
+                    (path/"stdout").write_bytes(b'{"type":"turn.started"}\n')
+                    rejected = remote("reply",task,"conflict","continue",ok=False)
+                    assert "conflicting pre-launch" in rejected["error"], rejected
+                    (path/"stdout").write_bytes(b"")
+                    # Older results without a positive marker cannot establish non-execution.
+                    raw = (path/"result.json").read_bytes()
+                    legacy = json.loads(raw)
+                    del legacy["BeforeLaunch"]
+                    (path/"result.json").write_text(json.dumps(legacy))
+                    remote("reply",task,"legacy","continue",ok=False)
+                    (path/"result.json").write_bytes(raw)
+                    remote("reply",task,"explicit","continue")
+                    done = wait("finished")
+                    assert done["Session"]==paused["Session"] and done["Run"]!=paused["Run"]
+                    assert done["Message"].count("unconsumed")==1 and "continue" in done["Message"]
+                    if resume:
+                        assert done["Thread"]==original["Thread"]
+                    assert remote("reply",task,"explicit","continue")["last"]["Run"]==done["Run"]
+                    remote("stop",task,"cancel")
+                    remote("reply",task,"cancelled","continue",ok=False)
+
+                def unknown_start(resume):
+                    name = "unknown-resume" if resume else "unknown-first"
+                    if resume:
+                        first(name)
+                        wait("finished")
+                        remote("reply",task,"uncertain","BEFORE_EVENT")
+                    else:
+                        first(name,"BEFORE_EVENT")
+                    observed(other/"turns.started")
+                    (other/"turns.started").unlink()
+                    remote("stop",task)
+                    paused = wait("stopped")
+                    assert "inspect" in paused.get("Issue","") and not paused.get("BeforeLaunch"), paused
+                    remote("reply",task,"unsafe","continue",ok=False)
+                    assert remote("status",task)["last"]["Run"]==paused["Run"]
+
+                def preserve_done():
+                    first("done")
+                    done = wait("finished")
+                    first("active","HOLD")
+                    observed(other/"turns.pid")
+                    stopped = subprocess.run([binary,"stop",session],env=env,cwd=repo,
+                                             capture_output=True,text=True,timeout=40)
+                    assert stopped.returncode==0 or "pending confirmation" in stopped.stderr, stopped
+                    assert wait("stopped")["Intent"]=="pause"
+                    a = remote("result","done")
+                    assert a["same_candidate"] and a["last"]["Status"]=="finished", a
+                    assert a["last"]["Intent"]=="pause" and a["last"]["Run"]==done["Run"]
+                    assert a["last"]["Stopped"] and not a["pending"]
+                    assert a["last"]["Message"]==done["Message"]
+                    altered = other/"data"/"autodev"/"sessions"/done["Session"]/"integration"/"changed"
+                    altered.touch()
+                    assert not remote("result","done",ok=False)["same_candidate"]
+                    altered.unlink()
+                    invoke("resume",session)
+                    assert remote("result","done")["last"]["Run"]==done["Run"]
+
+                gate = other/"gate"
+                gate.mkdir()
+                env["TEST_GIT"] = shutil.which("git")
+                shutil.copy2(tools/("codex.exe" if windows else "codex"),
+                             gate/("git.exe" if windows else "git"))
+                preserve_done()
+                late_reply()
+                for resume in (False, True):
+                    before_launch(resume)
+                    unknown_start(resume)
+                env.pop("AUTODEV_SESSION")
             remote("remove",peer)
             assert peer not in remote("list")
     print("AutoDev remote smoke passed (mock SSH and Codex, real Git and Runners)")

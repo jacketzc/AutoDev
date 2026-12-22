@@ -66,6 +66,7 @@ type Session struct {
 	Created  time.Time
 
 	Delegation string `json:",omitempty"`
+	PauseID    string `json:",omitempty"`
 }
 
 type Note struct {

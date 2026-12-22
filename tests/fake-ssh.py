@@ -13,12 +13,23 @@ root = Path(os.environ["TEST_PEERS"]) / peer
 data = sys.stdin.buffer.read()
 request = json.loads(data)
 assert b"secret@" not in data
+if request["Action"] == "reply" and (root/"intercept").exists():
+    (root/"intercept").unlink()
+    (root/"late.json").write_bytes(data)
+    sys.exit(255)
 if (root / "offline").exists():
     sys.exit(255)
 env = dict(os.environ, XDG_DATA_HOME=str(root/"data"), XDG_CONFIG_HOME=str(root/"config"),
            LOCALAPPDATA=str(root/"data"), APPDATA=str(root/"config"), TEST_LOG=str(root/"turns"))
 for key in ("AUTODEV_ROLE", "AUTODEV_SESSION", "AUTODEV_BIN"):
     env.pop(key, None)
+if (root/"arm").exists() and request["Action"] in ("submit", "reply"):
+    env["PATH"] = str(root/"gate") + os.pathsep + env["PATH"]
+if (root/"deliver").exists():
+    (root/"deliver").unlink()
+    late = subprocess.check_output([env["TEST_BINARY"], "_receive"],
+                                   input=(root/"late.json").read_bytes(), env=env, cwd=root)
+    (root/"delivered.json").write_bytes(late)
 with (root/"actions").open("a") as log:
     print(request["Action"], file=log)
 answer = subprocess.check_output([env["TEST_BINARY"], "_receive"], input=data, env=env, cwd=root)

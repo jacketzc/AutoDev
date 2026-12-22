@@ -21,6 +21,20 @@ def check_proxy_roots(tree):
     assert Path(tree).samefile(Path.cwd()) and Path(tree).name == "integration"
     assert roots == [[str(Path(tree).parent)]], roots
 
+# When armed by fake SSH, intercept the Runner's worktree check before
+# startManaged. The receiver itself and all Git operations still use real Git.
+if args[0] == "-C" and os.getenv("TEST_GIT"):
+    if os.getenv("AUTODEV_ROLE") == "proxy" and "--show-toplevel" in args:
+        arm = Path(os.environ["TEST_LOG"]).parent/"arm"
+        if arm.exists():
+            arm.rename(arm.with_name("ready"))
+            runs = Path(args[1]).parent/"runs"
+            deadline = time.monotonic() + 20
+            while not any(runs.glob("*/stop.json")):
+                assert time.monotonic() < deadline
+                time.sleep(.02)
+    sys.exit(subprocess.call([os.environ["TEST_GIT"], *args]))
+
 if args[0] == "--version":
     print("codex-cli fixture")
 elif args[0] == "app-server":
@@ -64,6 +78,9 @@ elif args[0] == "resume":
     sys.exit(int(os.getenv("AUTODEV_TEST_PROXY_EXIT_CODE", "0")))
 elif args[0] == "exec":
     prompt = sys.stdin.read()
+    if prompt == "BEFORE_EVENT":
+        Path(os.environ["TEST_LOG"]+".started").touch()
+        time.sleep(30)
     thread = args[-2] if args[1] == "resume" else str(uuid.uuid4())
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
