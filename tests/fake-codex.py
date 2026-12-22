@@ -79,9 +79,9 @@ elif args[0] == "exec":
             binary = os.environ["AUTODEV_BIN"]
             def tool(*argv):
                 return json.loads(subprocess.check_output([binary, "agent", *argv]))
-            worker = tool("start","worker","--task","local","--prompt","fixture")["id"]
+            worker = tool("start","worker","--task","local","--model","general","--effort","medium","--prompt","fixture")["id"]
             assert tool("wait","--timeout","15s",worker)[0]["Result"]["Exit"] == 0
-            review = tool("start","reviewer","--for",worker,"--prompt","review")["id"]
+            review = tool("start","reviewer","--for",worker,"--model","strong","--effort","high","--prompt","review")["id"]
             assert tool("wait","--timeout","15s",review)[0]["Result"]["Review"]["Verdict"] == "PASS"
             for argv in [["remote","list"],["session","record","--kind","acceptance"],
                          ["session","grant-remedy",os.environ["AUTODEV_SESSION"]]]:
