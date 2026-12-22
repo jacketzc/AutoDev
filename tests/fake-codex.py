@@ -21,7 +21,9 @@ def check_proxy_roots(tree):
     assert Path(tree).samefile(Path.cwd()) and Path(tree).name == "integration"
     assert roots == [[str(Path(tree).parent)]], roots
 
-if args[0] == "app-server":
+if args[0] == "--version":
+    print("codex-cli fixture")
+elif args[0] == "app-server":
     for line in sys.stdin:
         request = json.loads(line)
         method = request["method"]
@@ -65,6 +67,28 @@ elif args[0] == "exec":
     thread = args[-2] if args[1] == "resume" else str(uuid.uuid4())
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
+    if os.getenv("AUTODEV_ROLE") == "proxy":
+        check_proxy_roots(Path.cwd())
+        with Path(os.environ["TEST_LOG"]).open("a") as log:
+            print(thread, file=log)
+        if "HOLD" in prompt:
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            Path(os.environ["TEST_LOG"]+".pid").write_text(str(child.pid))
+            child.wait()
+        if "TOOLS" in prompt:
+            binary = os.environ["AUTODEV_BIN"]
+            def tool(*argv):
+                return json.loads(subprocess.check_output([binary, "agent", *argv]))
+            worker = tool("start","worker","--task","local","--prompt","fixture")["id"]
+            assert tool("wait","--timeout","15s",worker)[0]["Result"]["Exit"] == 0
+            review = tool("start","reviewer","--for",worker,"--prompt","review")["id"]
+            assert tool("wait","--timeout","15s",review)[0]["Result"]["Review"]["Verdict"] == "PASS"
+            for argv in [["remote","list"],["session","record","--kind","acceptance"],
+                         ["session","grant-remedy",os.environ["AUTODEV_SESSION"]]]:
+                assert subprocess.run([binary,*argv]).returncode != 0
+        Path(args[args.index("-o")+1]).write_text("verified " + prompt)
+        emit({"type":"turn.completed"})
+        sys.exit(0)
     if "HOLD" in prompt or os.getenv("AUTODEV_TEST_HOLD"):
         time.sleep(30)
     if "AFTER_PROXY_EXIT" in prompt:

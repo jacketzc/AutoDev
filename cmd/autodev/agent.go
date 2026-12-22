@@ -1124,7 +1124,10 @@ func grantRemedy(args []string) error {
 	if f.NArg() != 0 || !identifier.MatchString(*task) || *count < 1 {
 		return errors.New("provide an existing --task and a positive --count")
 	}
-	dir, _, err := sessionID(args[0])
+	dir, session, err := sessionID(args[0])
+	if session.Delegation != "" {
+		return errors.New("delegated sessions cannot receive remedy grants")
+	}
 	if err != nil {
 		return err
 	}
@@ -1153,6 +1156,9 @@ func grantRemedy(args []string) error {
 }
 
 func sessionCommand(dir string, s Session, args []string, unattended bool) error {
+	if s.Delegation != "" && (len(args) == 0 || args[0] != "round") {
+		return errors.New("session decisions belong to the controller")
+	}
 	if len(args) == 0 {
 		return errors.New("see autodev tools")
 	}

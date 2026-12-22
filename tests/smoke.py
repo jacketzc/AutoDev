@@ -868,4 +868,6 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     assert (other/"README").read_text() == "second repository draft\n"
     assert (other/"asset").read_text() == "second repository asset\n"
     assert git("rev-parse", "HEAD", cwd=other) == main_base
-print("AutoDev smoke passed (mock Codex, real Git and Linux processes)")
+print("AutoDev smoke passed (mock Codex, real Git and native processes)")
+
+subprocess.run([sys.executable, Path(__file__).with_name("remote_smoke.py"), binary], check=True)

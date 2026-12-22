@@ -64,6 +64,8 @@ type Session struct {
 	Previous []string
 	Intent   string
 	Created  time.Time
+
+	Delegation string `json:",omitempty"`
 }
 
 type Note struct {
