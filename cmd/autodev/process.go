@@ -299,6 +299,11 @@ func runProcess(dir, id string, arg string) error {
 	if err := runManagedProcess(dir, path, s, r, "", p, files, control, stopping, &result); err != nil {
 		return fail(err)
 	}
+	if r.Role == "verify" {
+		if err := recordTreeState(r.Tree, &result); err != nil {
+			result.Issue = err.Error()
+		}
+	}
 	if r.Role == "proxy" || r.Role == "worker" || r.Role == "reviewer" {
 		if s.Agent == codexAgent {
 			result.Thread, result.Turn, _ = executionEvents(filepath.Join(path, "stdout"), r.Resume)

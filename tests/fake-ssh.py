@@ -11,7 +11,7 @@ peer = sys.argv[3]
 assert peer in ("left", "right")
 root = Path(os.environ["TEST_PEERS"]) / peer
 data = sys.stdin.buffer.read()
-request = json.loads(data)
+request = json.loads(data.split(b"\n", 1)[0])
 assert b"secret@" not in data
 if request["Action"] == "reply" and (root/"intercept").exists():
     (root/"intercept").unlink()
@@ -32,6 +32,15 @@ if (root/"deliver").exists():
     (root/"delivered.json").write_bytes(late)
 with (root/"actions").open("a") as log:
     print(request["Action"], file=log)
+if request.get("Size"):
+    with (root/"uploads").open("a") as log:
+        print(request["Base"], file=log)
+    if (root/"truncate").exists():
+        (root/"truncate").unlink()
+        data = data[:-10]
+if (root/"slow").exists():
+    import time
+    time.sleep(8)
 answer = subprocess.check_output([env["TEST_BINARY"], "_receive"], input=data, env=env, cwd=root)
 if (root/"lose").exists():
     (root/"lose").unlink()

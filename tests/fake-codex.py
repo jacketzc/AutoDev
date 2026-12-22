@@ -18,7 +18,7 @@ def check_proxy_roots(tree):
     key = "sandbox_workspace_write.writable_roots="
     roots = [json.loads(value[len(key):]) for flag, value in zip(args, args[1:])
              if flag == "-c" and value.startswith(key)]
-    assert Path(tree).samefile(Path.cwd()) and Path(tree).name == "integration"
+    assert Path(tree).samefile(Path.cwd()) and (Path(tree).name == "integration" or Path(tree).name.startswith("verify-"))
     assert roots == [[str(Path(tree).parent)]], roots
 
 # When armed by fake SSH, intercept the Runner's worktree check before
@@ -92,18 +92,34 @@ elif args[0] == "exec":
             child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
             Path(os.environ["TEST_LOG"]+".pid").write_text(str(child.pid))
             child.wait()
+        message = "verified " + prompt
+        if "VERIFY_M2" in prompt:
+            assert subprocess.run([os.environ["AUTODEV_BIN"],"agent","start","worker","--task","illegal",
+                                   "--backend-defaults","--prompt","forbidden"]).returncode != 0
+            message = "DONE\nChecked git HEAD " + subprocess.check_output(["git","rev-parse","HEAD"],text=True)
+        if "ASK_M2" in prompt:
+            assert (Path.cwd().parent/"materials"/"spec.txt").stat().st_size > 1024*1024
+            message = "QUESTION\nWhich platform?"
         if "TOOLS" in prompt:
             binary = os.environ["AUTODEV_BIN"]
             def tool(*argv):
                 return json.loads(subprocess.check_output([binary, "agent", *argv]))
-            worker = tool("start","worker","--task","local","--model","general","--effort","medium","--prompt","fixture")["id"]
+            task = prompt.split("Delegation: ")[1].split(".")[0] if "Mode: develop" in prompt else "local"
+            work = ["start","worker","--task",task,"--model","general","--effort","medium","--prompt","fixture"]
+            if "REPAIR" in prompt:
+                work[-1] = "repair"
+                work.append("--fix")
+            worker = tool(*work)["id"]
             assert tool("wait","--timeout","15s",worker)[0]["Result"]["Exit"] == 0
             review = tool("start","reviewer","--for",worker,"--model","strong","--effort","high","--prompt","review")["id"]
             assert tool("wait","--timeout","15s",review)[0]["Result"]["Review"]["Verdict"] == "PASS"
+            if "Mode: develop" in prompt:
+                subprocess.check_output([binary,"git","integrate","--from",worker,"--review",review])
+                message = "DONE\nWorker check and independent review complete."
             for argv in [["remote","list"],["session","record","--kind","acceptance"],
                          ["session","grant-remedy",os.environ["AUTODEV_SESSION"]]]:
                 assert subprocess.run([binary,*argv]).returncode != 0
-        Path(args[args.index("-o")+1]).write_text("verified " + prompt)
+        Path(args[args.index("-o")+1]).write_text(message)
         emit({"type":"turn.completed"})
         sys.exit(0)
     if "HOLD" in prompt or os.getenv("AUTODEV_TEST_HOLD"):

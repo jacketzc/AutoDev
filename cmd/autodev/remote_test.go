@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -106,7 +107,7 @@ func TestRemoteReceiptConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	var saved receipt
-	if err := readJSON(path, &saved); err != nil || saved.Task != task || saved.Run != "reserved" {
+	if err := readJSON(path, &saved); err != nil || !reflect.DeepEqual(saved.Task, task) || saved.Run != "reserved" {
 		t.Fatal(saved, err)
 	}
 }

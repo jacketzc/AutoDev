@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -114,11 +116,11 @@ func agents(dir string, s Session, args []string) error {
 		}
 		return startAgent(dir, s, args[0], args[1], o)
 	case "status", "result":
-		return statuses(dir, s.Agent, args[1:], []string{"worker", "reviewer"}, args[0] == "result")
+		return statuses(dir, s.Agent, args[1:], []string{"worker", "reviewer", "verify"}, args[0] == "result")
 	case "capture":
 		return captureWorker(dir, s, args[1:])
 	case "stop":
-		return stopSelected(dir, args[1:], []string{"worker", "reviewer"})
+		return stopSelected(dir, args[1:], []string{"worker", "reviewer", "verify"})
 	case "wait":
 		return waitAgents(dir, s.Agent, args[1:])
 	default:
@@ -352,14 +354,31 @@ func waitAgents(dir, backend string, args []string) error {
 		return errors.New("provide execution IDs and a nonnegative timeout")
 	}
 	var runs []Run
+	var remotes []string
 	for _, id := range f.Args() {
-		r, err := selectedRun(dir, id, []string{"worker", "reviewer"})
+		if name, ok := strings.CutPrefix(id, "remote:"); ok {
+			session, err := loadSession(dir)
+			if err != nil || session.Delegation != "" || backend != codexAgent || !identifier.MatchString(name) || !filepath.IsLocal(name) {
+				return errors.New("invalid remote wait target")
+			}
+			remotes = append(remotes, name)
+			continue
+		}
+		r, err := selectedRun(dir, id, []string{"worker", "reviewer", "verify"})
 		if err != nil {
 			return err
 		}
 		runs = append(runs, r)
 	}
-	deadline := time.Now().Add(*timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	var polls sync.WaitGroup
+	defer func() { cancel(); polls.Wait() }()
+	events := make(chan remoteEvent, len(remotes))
+	for _, id := range remotes {
+		polls.Add(1)
+		go func() { defer polls.Done(); pollRemote(ctx, dir, id, events) }()
+	}
+	var received []remoteEvent
 	for {
 		var states []RunStatus
 		for _, r := range runs {
@@ -376,17 +395,30 @@ func waitAgents(dir, backend string, args []string) error {
 			}
 			states = append(states, state)
 		}
-		allDone := len(states) == len(runs)
-		if allDone || time.Now().After(deadline) {
+		allDone := len(states) == len(runs) && len(received) == len(remotes)
+		if allDone || ctx.Err() != nil {
+			var finished []any
 			for i := range states {
 				annotateAgentRecovery(dir, backend, &states[i])
+				finished = append(finished, states[i])
+			}
+			for _, e := range received {
+				finished = append(finished, e)
 			}
 			if allDone {
-				return emit(states)
+				return emit(finished)
 			}
-			return emit(map[string]any{"timed_out": true, "finished": states})
+			return emit(map[string]any{"timed_out": true, "finished": finished})
 		}
-		time.Sleep(min(500*time.Millisecond, time.Until(deadline)))
+		select {
+		case e := <-events:
+			if *waitAny {
+				return emit(e)
+			}
+			received = append(received, e)
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
 }
 
@@ -438,6 +470,9 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 	inferred := operation == "resume"
 	switch r.Role {
 	case "worker":
+		if s.DelegationMode == "develop" && r.Task != s.Delegation {
+			return errors.New("reuse the delegation ID as Worker task")
+		}
 		if !identifier.MatchString(r.Task) || !filepath.IsLocal(r.Task) || r.Task == "integration" {
 			return errors.New("provide a logical --task ID")
 		}
@@ -788,6 +823,9 @@ func prepareWorker(dir string, s Session, project Project, r *Run, o agentOption
 	}
 	for _, n := range integrations(dir) {
 		if n.Kind == "integrated" && n.Repo == r.Repo && n.Task == r.Task && ancestor(tree, n.Commit, "HEAD") {
+			if s.DelegationMode == "develop" && n.Base != "" && n.Base != r.Base {
+				continue
+			}
 			return "", errors.New("worker was integrated; start a new increment from the current integration version")
 		}
 	}

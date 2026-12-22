@@ -11,12 +11,18 @@ import (
 	"time"
 )
 
+type integrationSource struct{ Task, ID, Repo, Base, Target, Diff string }
+
 func integrateCommand(dir string, s Session, args []string) error {
+	if len(args) > 0 && args[0] == "verify" {
+		return localCheck(dir, s, args[1:])
+	}
 	if len(args) < 1 || args[0] != "integrate" {
 		return errors.New("see autodev tools")
 	}
 	f := flags("integrate")
 	from := f.String("from", "", "")
+	remote := f.String("remote", "", "")
 	review := f.String("review", "", "")
 	reason := f.String("reason", "", "")
 	resolved := f.String("resolved", "", "")
@@ -30,27 +36,72 @@ func integrateCommand(dir string, s Session, args []string) error {
 	if *retry && *resolved != "" {
 		return errors.New("choose --resolved or --retry")
 	}
-	if *review == "" && strings.TrimSpace(*reason) == "" {
-		return errors.New("identify the relevant review or give the evidence for an explicit low-risk decision")
+	if (*from == "") == (*remote == "") {
+		return errors.New("choose --from WORKER_RUN or --remote ID")
 	}
-	r, err := selectedRun(dir, *from, []string{"worker"})
-	if err != nil {
-		return err
+	var r integrationSource
+	if *remote != "" {
+		if s.Agent != codexAgent || s.Delegation != "" || !identifier.MatchString(*remote) || !filepath.IsLocal(*remote) || *reason != "" || *review != "" && *resolved == "" {
+			return errors.New("invalid remote integration or review options")
+		}
+		root := filepath.Join(dir, "delegations", *remote)
+		guard, err := lock(filepath.Join(root, "lock"), false)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
+		var d delegation
+		if err := readJSON(filepath.Join(root, "state.json"), &d); err != nil {
+			return err
+		}
+		if d.Task.ID != *remote || d.Pending != nil || d.Connection != "online" || validateProduct(d.development(), d.Last) != nil {
+			return errors.New("collect the completed delegation first")
+		}
+		var product remoteResponse
+		if readJSON(filepath.Join(root, "product-"+d.Last.Run+".json"), &product) != nil || !reflect.DeepEqual(product, d.Last) {
+			return errors.New("missing or changed collection evidence")
+		}
+		if err := checkProduct(s.Project.Path, d.development(), product); err != nil {
+			return err
+		}
+		r = integrationSource{Task: "remote:" + *remote + ":" + product.Base, ID: "remote-" + hashKey(d.Task.Key+product.Run), Base: product.Base, Target: product.Head, Diff: product.Review.Delta}
+	} else {
+		if *review == "" && strings.TrimSpace(*reason) == "" {
+			return errors.New("identify the relevant review or give the evidence for an explicit low-risk decision")
+		}
+		workerRun, err := selectedRun(dir, *from, []string{"worker"})
+		if err != nil {
+			return err
+		}
+		worker, err := treeLock(workerRun.Tree)
+		if err != nil {
+			return fmt.Errorf("worker worktree: %w", err)
+		}
+		defer worker.Close()
+		var task Task
+		if err := readJSON(taskPath(dir, workerRun.Task), &task); err != nil {
+			return err
+		}
+		if _, pending, err := pendingProxyRound(dir, task); err != nil {
+			return err
+		} else if pending {
+			return errors.New("capture the pending Proxy repair before integration")
+		}
+		state, err := runStatus(dir, workerRun)
+		if err != nil {
+			return err
+		}
+		target, err := workerResult(dir, s, workerRun, state)
+		if err != nil {
+			return err
+		}
+		if err := reviewDecision(dir, s.Agent, workerRun, target, *review, *reason); err != nil {
+			return err
+		}
+
+		r = integrationSource{Task: workerRun.Task, ID: workerRun.ID, Repo: workerRun.Repo, Base: workerRun.Base, Target: target}
 	}
-	worker, err := treeLock(r.Tree)
-	if err != nil {
-		return fmt.Errorf("worker worktree: %w", err)
-	}
-	defer worker.Close()
-	var task Task
-	if err := readJSON(taskPath(dir, r.Task), &task); err != nil {
-		return err
-	}
-	if _, pending, err := pendingProxyRound(dir, task); err != nil {
-		return err
-	} else if pending {
-		return errors.New("capture the pending Proxy repair before integration")
-	}
+	target := r.Target
 	tree := repoTree(dir, r.Repo)
 	integrationGuard, err := treeLock(tree)
 	if err != nil {
@@ -61,17 +112,6 @@ func integrateCommand(dir string, s Session, args []string) error {
 		return err
 	}
 	if err := cleanTree(tree); err != nil {
-		return err
-	}
-	state, err := runStatus(dir, r)
-	if err != nil {
-		return err
-	}
-	target, err := workerResult(dir, s, r, state)
-	if err != nil {
-		return err
-	}
-	if err := reviewDecision(dir, s.Agent, r, target, *review, *reason); err != nil {
 		return err
 	}
 	old, err := head(tree)
@@ -87,13 +127,16 @@ func integrateCommand(dir string, s Session, args []string) error {
 			previous = n
 		}
 		if n.Kind == "integrated" && n.Repo == r.Repo && n.Task == r.Task && ancestor(tree, n.Commit, old) {
+			if s.DelegationMode == "develop" && n.Base != "" && n.Base != r.Base {
+				continue
+			}
 			if n.Run == r.ID {
 				return emit(map[string]string{"already_integrated": n.Commit})
 			}
 			return errors.New("this logical task already has an integrated result; start a new increment")
 		}
 	}
-	if err := retain(r.Tree, s.ID, r.ID, target); err != nil {
+	if err := retain(tree, s.ID, r.ID, target); err != nil {
 		return err
 	}
 	if *resolved != "" {
@@ -104,7 +147,20 @@ func integrateCommand(dir string, s Session, args []string) error {
 		if previous.Kind == "" || revision != old || revision == previous.Commit || !ancestor(tree, previous.Commit, revision) {
 			return errors.New("resolution must be the checked-out descendant of a recorded integration attempt")
 		}
-	} else if previous.Kind != "" && !ancestor(tree, target, old) {
+		if *remote != "" {
+			rev, err := selectedRun(dir, *review, []string{"reviewer"})
+			if err != nil || rev.From != "" || rev.Repo != "" || rev.Base != previous.Commit || rev.Head != revision || !rev.Started.After(previous.Time) {
+				return errors.New("supply a fresh standalone --review of the resolved HEAD against " + previous.Commit)
+			}
+			st, err := runStatus(dir, rev)
+			if err != nil || !usableReview(dir, s.Agent, st) || !passing(st.Result.Review.Verdict) {
+				return errors.New("resolution review did not pass")
+			}
+			if err := reviewDecision(dir, s.Agent, rev, revision, *review, ""); err != nil {
+				return err
+			}
+		}
+	} else if previous.Kind != "" && (*remote != "" || !ancestor(tree, target, old)) {
 		if !*retry || old != previous.Commit {
 			return errors.New("prior integration attempt exists; inspect Git and use --resolved at the verified HEAD, or --retry after returning to the previous HEAD")
 		}
@@ -128,7 +184,12 @@ func integrateCommand(dir string, s Session, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := note(dir, Note{Repo: r.Repo, Kind: "integrated", Task: r.Task, Run: r.ID, Commit: current, Text: target}); err != nil {
+	if r.Diff != "" && *resolved == "" && current != old {
+		if diff, err := delta(tree, old, current); err != nil || diff != r.Diff {
+			return errors.New("integrated diff changed; review HEAD against " + old + " and use --resolved with --review")
+		}
+	}
+	if err := note(dir, Note{Repo: r.Repo, Kind: "integrated", Base: r.Base, Review: *review, Task: r.Task, Run: r.ID, Commit: current, Text: target}); err != nil {
 		return err
 	}
 	return emit(map[string]string{"integrated": current, "source": target})

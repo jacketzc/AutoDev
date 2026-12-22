@@ -169,6 +169,21 @@ The DSH Proxy coordinates through `autodev_managed` and native approvals. Worker
 
 Worker and Reviewer sandboxes and repair limits remain in effect. Switch back to per-operation approval for forced cleanup and for acceptance or delivery records. These operations, remote Git and releases still require explicit authorization. `--approve-for-me` is Codex-only.
 
+## Cross-platform work over SSH (Codex only)
+
+Install this build on both trusted hosts. On the receiver, enable only approved checkouts in `receiver.json` beside the **user** configuration file. Both repositories need matching network origins and shared history. Fixed checks run as the receiving user and may execute code from the transferred commit. Only approve trusted code and commands.
+
+```json
+{"Enabled":true,"Projects":{"github.com/jacketzc/AutoDev":"D:/src/AutoDev"},"Checks":{"github.com/jacketzc/AutoDev":{"unit":["go","test","./..."]}}}
+```
+
+Register the SSH alias with `autodev remote add win-dev`, run `autodev remote check win-dev` and start a Codex session. Assign each shared interface to one owner. Ask the controller to run independent work in parallel and verify the integrated commit on both hosts. See the [command walkthrough](README.md#并行开发和统一验证m2) and `autodev tools`.
+
+- Use `remote submit HOST ID COMMIT TEXT --mode develop` with optional repeated `--attach FILE`. Select ordinary files below the working directory, up to 64 files and 32 MiB total. Attachments go into session materials. The fixed SSH entry point accepts a 1 MiB control header followed by bounded binary data. Only missing commits travel in incremental bundles up to 256 MiB. LFS pointers and submodules require separate handling.
+- Use `agent wait --any RUN remote:ID` and inspect `remote result ID`. Check Outcome even after a finished turn. Reply with a unique reply ID and keep the original content on retries. Check `remote_attention` after recovery. A pause requires a fresh explicit reply. Cancellation and abandonment are terminal.
+- Use `remote collect ID` and `git integrate --remote ID`. A changed diff or conflict resolution needs a new standalone review against the pre-integration HEAD. Keep the same Worker and repair budget when explicitly authorizing a development increment on a newer base.
+- For final commit D, use `remote reply ID REPLY_ID TEXT --mode verify --base D --check unit` and `git verify -- go test ./...`. A named check takes no controller-supplied arguments and uses no model. Omit the check name for complex Proxy verification. Keep outputs ignored or outside the tree. After both finish, `remote confirm ID LOCAL_VERIFY_RUN` checks commit, tree and results. Inspect the actual test coverage. Verify-only tasks cannot switch to development.
+
 ## Demo
 
 ![AutoDev live development demo](docs/assets/demo.gif)
