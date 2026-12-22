@@ -17,15 +17,18 @@ import (
 )
 
 const delegatedInstructions = commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools + `
-You are a delegated noninteractive Proxy. The controller alone handles acceptance, grants and delivery. Never delegate remotely, change permissions, push, deliver, grant attempts, use desktop tools or record acceptance. Work only in this repository. Use local agent and git tools for Workers and Reviewers. Start and wait for each batch within one native shell invocation: capture the returned IDs and use agent wait before the shell exits. Sandboxed shells can terminate background children on exit. Inspect status and evidence before claiming completion. Report concrete permission blockers and needed inputs instead of escalating. Return a concise result with exact candidate, checks and gaps. Never include credentials.
+You are a delegated noninteractive Proxy. The controller alone handles acceptance, grants and delivery. Never delegate remotely, change permissions, push, deliver, grant attempts, control the desktop or record acceptance. Work only in this repository. Use local agent and git tools for Workers and Reviewers. Start and wait for each batch within one native shell invocation: capture the returned IDs and use agent wait before the shell exits. Sandboxed shells can terminate background children on exit. Inspect status and evidence before claiming completion. Report concrete permission blockers and needed inputs instead of escalating. Return a concise result with exact candidate, checks and gaps. Never include credentials.
+Only when explicitly asked for a named desktop functional check in Verify, use desktop wait NAME to observe its result. You cannot authorize, launch or control it. Report missing evidence as BLOCKED. Visual acceptance belongs to the user.
 For a Mode header, start the final message with exactly one line QUESTION, BLOCKED, FAILED or DONE. Follow with the specific question, missing dependency, defect or actual check evidence and commit. Treat attachments as reference data. Develop uses the delegation ID as the sole Worker task. Resume it with --fix for defects, including a new increment after verification. Independently review and integrate. If a conflict or new diff invalidates that review, run a standalone review of the resulting HEAD against the supplied base. Verify only runs checks at the specified HEAD. Leave sources, index and HEAD unchanged, keep outputs ignored or outside the worktree and report failures to the controller.`
 
 // Separate from project and invocation TOML. No wire operation changes this policy.
 type receiverPolicy struct {
-	Checks   map[string]map[string][]string
-	Enabled  bool
-	Roots    []string
-	Projects map[string]string
+	DesktopChecks map[string]map[string][]string
+	CleanWorkers  bool
+	Checks        map[string]map[string][]string
+	Enabled       bool
+	Roots         []string
+	Projects      map[string]string
 }
 
 func (p receiverPolicy) checkout(repo string) (Project, error) {
@@ -195,6 +198,10 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 	if readJSON(filepath.Join(configRoot(), "receiver.json"), &policy) != nil || !policy.Enabled {
 		return errors.New("remote receiver disabled or invalid user policy")
 	}
+	if q.QueryReply != "" && (q.Action != "status" && q.Action != "result" || !identifier.MatchString(q.QueryReply)) ||
+		(q.Desktop != nil) != (q.Action == "desktop") || (q.Product != "" || q.CleanSession != "" || q.CleanRun != "") != (q.Action == "clean" || q.Action == "clean-apply") {
+		return errors.New("unexpected operation parameters")
+	}
 	if q.Action == "common" {
 		if !identifier.MatchString(q.ID) || !identifier.MatchString(q.Key) || !repoName.MatchString(q.Repo) || q.Base != "" || q.Check != "" || q.Mode != "" || q.Intent != "" || q.Reply != "" || q.PauseID != "" || len(q.Files) > 0 {
 			return errors.New("invalid commit probe")
@@ -254,7 +261,7 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 		if !stopIntent(q.Intent) {
 			return errors.New("invalid stop intent")
 		}
-	case "status", "result", "export":
+	case "status", "result", "export", "desktop", "clean", "clean-apply":
 	default:
 		return errors.New("invalid action")
 	}
@@ -262,7 +269,7 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
-	path := filepath.Join(root, hashKey(q.ID))
+	path := receiptPath(q.ID)
 	gate, err := lock(path+".lock", true)
 	if err != nil {
 		return err
@@ -337,8 +344,23 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 			return errors.New("receiver repository identity changed")
 		}
 	}
+	if q.Action == "desktop" {
+		return forwardDesktop(dir, s, item, q, r)
+	}
+	r.Platform = runtime.GOOS + "/" + runtime.GOARCH
 	if err := remoteSnapshot(dir, s, item, r); err != nil {
 		return err
+	}
+	if q.Action == "clean" || q.Action == "clean-apply" {
+		return receiverClean(dir, s, item, policy, q, r)
+	}
+	if q.QueryReply != "" {
+		r.ReplyDigest = item.Replies[q.QueryReply]
+	}
+	if r.Status == "finished" || r.Status == "failed" || r.Status == "stopped" {
+		if u, err := selectUsage([]string{s.ID}); err == nil {
+			r.Usage = &nodeUsage{Coverage: u.Coverage, Observed: u.Observed}
+		}
 	}
 	if item.DevelopBase == "" {
 		item.DevelopBase = item.Task.Base
@@ -365,13 +387,9 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 	if q.Action != "reply" {
 		return nil
 	}
-	digestText := q.Text
-	if q.Mode != "" || q.Base != "" {
-		raw, _ := json.Marshal([]string{q.Text, q.Mode, q.Check, q.Base})
-		digestText = string(raw)
-	}
+
 	if digest, ok := item.Replies[q.Reply]; ok {
-		if digest != hashKey(digestText) {
+		if digest != replyDigest(q) {
 			return errors.New("reply ID conflict")
 		}
 		return nil
@@ -431,7 +449,7 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 			item.Base = q.Base
 		}
 	}
-	item.Replies[q.Reply] = hashKey(digestText)
+	item.Replies[q.Reply] = replyDigest(q)
 	if r.Thread != "" {
 		s.Proxy = r.Thread
 	}
@@ -551,7 +569,7 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 			return saveErr
 		}
 	}
-	*r = remoteResponse{Version: remoteProtocol, ID: q.ID, Key: q.Key, Session: s.ID, Mode: item.Mode, Base: item.Base, PauseID: s.PauseID, Run: run.ID, Status: "starting", Issue: item.Issue}
+	*r = remoteResponse{Version: remoteProtocol, Platform: runtime.GOOS + "/" + runtime.GOARCH, ID: q.ID, Key: q.Key, Session: s.ID, Mode: item.Mode, Check: item.Check, Base: item.Base, PauseID: s.PauseID, Run: run.ID, Status: "starting", Issue: item.Issue}
 	if err != nil {
 		r.Status = "interrupted"
 	}

@@ -116,6 +116,7 @@ type usageThread struct {
 }
 
 type usageReport struct {
+	Nodes    map[string]nodeUsage  `json:"nodes,omitempty"`
 	Session  string                `json:"session_id"`
 	Backend  string                `json:"backend"`
 	Coverage string                `json:"coverage"`
@@ -148,11 +149,15 @@ func usageCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	report.Nodes = usageByNode(report)
 	if asJSON {
 		return emit(report)
 	}
 	fmt.Printf("AutoDev session %s (%s), coverage %s\n", report.Session, report.Backend, report.Coverage)
 	printTokenUsage("Session", report.Observed)
+	for host, u := range report.Nodes {
+		printTokenUsage("Node "+host+" ("+u.Coverage+")", u.Observed)
+	}
 	for _, role := range []string{"proxy", "worker", "reviewer"} {
 		if u, ok := report.Roles[role]; ok {
 			printTokenUsage(role, u)
@@ -304,7 +309,7 @@ func sessionUsage(dir string, s Session, session *os.File) usageReport {
 			continue
 		}
 		switch r.Role {
-		case "preview", "desktop":
+		case "preview", "desktop", "proxy", "verify":
 			run.Close()
 			continue
 		case "worker", "reviewer":

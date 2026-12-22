@@ -184,6 +184,30 @@ Register the SSH alias with `autodev remote add win-dev`, run `autodev remote ch
 - Use `remote collect ID` and `git integrate --remote ID`. A changed diff or conflict resolution needs a new standalone review against the pre-integration HEAD. Keep the same Worker and repair budget when explicitly authorizing a development increment on a newer base.
 - For final commit D, use `remote reply ID REPLY_ID TEXT --mode verify --base D --check unit` and `git verify -- go test ./...`. A named check takes no controller-supplied arguments and uses no model. Omit the check name for complex Proxy verification. Keep outputs ignored or outside the tree. After both finish, `remote confirm ID LOCAL_VERIFY_RUN` checks commit, tree and results. Inspect the actual test coverage. Verify-only tasks cannot switch to development.
 
+### Session closeout and optional desktop checks (M3)
+
+Use `autodev status SESSION_ID` offline or `autodev status --refresh SESSION_ID` to reconcile hosts concurrently. Inspect `report.Nodes` for the last response, questions, pending stops and gaps, and `report.Checks` for commit, tree, outcome and evidence. `autodev resume SESSION_ID` reconciles before opening the controller. Neither status nor resume replays development. Retry an unconfirmed reply explicitly with its original ID and content only after checking the receiver. `autodev usage SESSION_ID --json` shows cumulative snapshots per host. Missing counters are null.
+
+For functional UI checks only, merge this entry into the receiving user's receiver.json, adjusting paths for a trusted nonintrusive check. Keep the executable path absolute. Start `autodev serve --desktop` from a local terminal on the unlocked target desktop. This grants no permissions.
+
+```json
+{"DesktopChecks":{"github.com/jacketzc/AutoDev":{"ui":["C:/Python312/python.exe","-I","D:/src/AutoDev/tests/desktop-functional.py"]}}}
+```
+
+Run the following in the controller's integration tree. Use a new delegation ID. After the second command, the user types `grant ui42 PROXY_RUN COMMIT ui` at the target receiver prompt using the active Verify response's Run and Base. The delegated Proxy may only observe the check. Use a local verify run for the same commit.
+
+```sh
+autodev remote submit win-dev ui42 "$(git rev-parse HEAD)" "Use desktop wait ui and report evidence or blockers" --mode verify
+autodev remote status ui42
+autodev remote desktop ui42 ui request1
+autodev agent wait remote:ui42
+autodev remote confirm ui42 "$local_run"
+```
+
+Type `revoke` or `quit` at the receiver. Temporary grants cover one execution. Session grants end with the active Proxy and remain bound to its check and candidate. A duplicate request cannot start a second execution. Continue independent work on PENDING. Never unlock, take focus or automate visual acceptance.
+
+Preview `autodev clean SESSION_ID` before `autodev clean --apply SESSION_ID`. Remote removal requires `"CleanWorkers":true` in receiver.json and an idle, unchanged Worker integrated at both ends. To roll back, run `autodev stop SESSION_ID`, confirm every stop, quit the receiver and restore the previous PATH and policy. See the [native acceptance procedure](docs/M3.md).
+
 ## Demo
 
 ![AutoDev live development demo](docs/assets/demo.gif)
@@ -249,7 +273,7 @@ Worker repair limits apply per logical task. After a nonzero regular limit is ex
 | `autodev [path]` | Start a session in the current or specified Git project. |
 | `autodev --agent codex\|deepseek [path]` | Start a session with the selected backend. |
 | `autodev --approve-for-me [path]` | Start with Codex's native automatic approval reviewer. |
-| `autodev status [id]` | List sessions or inspect a specific session. |
+| `autodev status [--refresh] [id]` | List sessions or inspect a specific session. |
 | `autodev usage [SESSION_ID] [--json]` | Report observed session token usage and coverage gaps offline. |
 | `autodev resume [--all] [id]` | Resume the original Proxy thread from the current directory or the global list. |
 | `autodev resume --recover [--all] [id]` | Open a replacement thread from retained context when native resume is unavailable. |

@@ -103,6 +103,8 @@ elif args[0] == "exec":
         if "VERIFY_M2" in prompt:
             assert subprocess.run([os.environ["AUTODEV_BIN"],"agent","start","worker","--task","illegal",
                                    "--backend-defaults","--prompt","forbidden"]).returncode != 0
+            for action in (["desktop","grant","--scope","ui"],["desktop","run","--","anything"],["serve","--desktop"]):
+                assert subprocess.run([os.environ["AUTODEV_BIN"],*action],capture_output=True).returncode != 0
             message = "DONE\nChecked git HEAD " + subprocess.check_output(["git","rev-parse","HEAD"],text=True)
         if "ASK_M2" in prompt:
             assert (Path.cwd().parent/"materials"/"spec.txt").stat().st_size > 1024*1024

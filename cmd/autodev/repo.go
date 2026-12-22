@@ -116,6 +116,13 @@ func verifyRunTree(dir string, s Session, r Run) error {
 	if err != nil {
 		return err
 	}
+	if r.Role == "desktop" && r.From != "" {
+		proxy, err := loadRun(dir, r.From)
+		if err != nil || s.Delegation == "" || proxy.Role != "proxy" || proxy.Mode != "verify" || proxy.Base != r.Base || proxy.Tree != r.Tree {
+			return errors.New("desktop candidate ownership changed")
+		}
+		return verifyRunTree(dir, s, proxy)
+	}
 	if r.Mode == "verify" && (r.Role == "proxy" || r.Role == "verify") && r.Tree == verifyPath(dir, r.ID) {
 		return verifyTree(p, r.Tree)
 	}

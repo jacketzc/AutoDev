@@ -141,6 +141,7 @@ func sameExecution(a, b remoteResponse) bool {
 	if !a.completed() || !b.completed() {
 		return false
 	}
+	a.Usage, b.Usage = nil, nil
 	a.Intent, a.Stopped, a.PauseID = b.Intent, b.Stopped, b.PauseID
 	return reflect.DeepEqual(a, b)
 }

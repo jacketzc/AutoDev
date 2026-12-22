@@ -41,8 +41,10 @@ func pollRemote(ctx context.Context, dir, id string, out chan<- remoteEvent) {
 			if readJSON(path, &current) == nil && reflect.DeepEqual(current, d) {
 				if err != nil {
 					d.Connection = "offline"
+					d.Issue = err.Error()
 				} else {
-					d.Connection, d.Last = "online", r
+					d.Connection, d.Issue = "online", ""
+					d.record(r)
 					if d.Pending != nil && d.Pending.Action == "submit" && r.Status != "missing" {
 						d.Pending = nil
 					}

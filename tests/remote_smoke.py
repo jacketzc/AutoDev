@@ -233,6 +233,8 @@ def test_remote(binary):
                 run.write_bytes(original)
                 confirmed = remote("confirm","verified",local)
                 assert confirmed["remote"]["Run"]==verified["Run"]
+                reused = [c for c in invoke("status",session)["report"]["Checks"] if c["Conclusion"]=="REUSED"]
+                assert len(reused)==1 and base in reused[0]["Reason"]
                 first = developed["uncollected"]
                 report = received/first["Session"]/"runs"/first["Review"]["Run"]/"result.json"
                 original = report.read_bytes()
@@ -256,6 +258,23 @@ def test_remote(binary):
                 remote("stop","uncollected","abandon")
                 remote("collect","uncollected",ok=False)
                 assert invoke(*integrate)["source"]==collected["Head"]
+                def cleanup(*args):
+                    return {i["Task"]:i for i in invoke("clean",*args,session)}
+                key = "remote:collected"
+                worker = received/collected["Session"]/"trees"/"collected"
+                assert cleanup()[key]["Outcome"]=="retained"
+                policy.write_text(json.dumps(dict(json.loads(policy.read_text()),CleanWorkers=True)))
+                preview=cleanup()
+                assert preview[key]["Outcome"]=="eligible" and worker.is_dir(),preview
+                assert preview["remote:uncollected"]["Outcome"]=="retained"
+                (worker/"draft").touch()
+                assert cleanup("--apply")[key]["Outcome"]=="retained"
+                (worker/"draft").unlink()
+                (other/"offline").touch()
+                assert cleanup("--apply")[key]["Outcome"]=="retained" and worker.exists()
+                (other/"offline").unlink()
+                assert cleanup("--apply")[key]["Outcome"]=="removed" and not worker.exists()
+                assert (received/first["Session"]/"trees"/"uncollected").is_dir()
                 assert (other/"turns").read_bytes()==before
                 assert marker.read_text().splitlines()==["checked","checked"]
                 assert remote("result","ongoing")["last"]["Status"]=="stopped"
@@ -309,7 +328,9 @@ def test_remote(binary):
                 child = Path("/proc")/(other/"turns.pid").read_text()/"stat"
                 if child.exists():
                     assert child.read_text().split()[2]=="Z"
-            remote("reply",task,"continue","resume")
+            (other/"lose").touch()
+            assert remote("reply",task,"continue","resume",ok=False)["pending"]=="reply"
+            assert not remote("status",task)["pending"]
             assert wait("finished")["Thread"]==state["Thread"]
             remote("reply",task,"continue","resume")
             assert (other/"turns").read_text().splitlines()==[state["Thread"]]*3
@@ -324,6 +345,9 @@ def test_remote(binary):
             (other/"offline").touch()
             invoke("stop","--cancel",session,ok=False)
             (other/"offline").unlink()
+            cached=invoke("status",session)["report"]["Nodes"][task]
+            assert cached["Connection"]=="offline" and cached["Pending"]=="stop cancel"
+            invoke("resume",session)
             assert wait("stopped")["Intent"]=="cancel"
             assert len((other/"turns").read_text().splitlines())==4
             env.pop("AUTODEV_SESSION")
@@ -343,6 +367,10 @@ def test_remote(binary):
                     turns = (other/"turns").read_text()
                     (other/"intercept").touch()
                     assert remote("reply",task,"late","obsolete",ok=False)["connection"]=="offline"
+                    assert remote("status",task)["pending"]=="reply"
+                    invoke("resume",session)
+                    assert invoke("status",session)["report"]["Nodes"][task]["Pending"]=="reply"
+                    assert (other/"turns").read_text()==turns
                     pause = remote("stop",task,"pause")
                     assert not pause["pending"] and pause["last"]["Stopped"], pause
                     (other/"deliver").touch()
@@ -537,6 +565,15 @@ def test_remote(binary):
                 assert proof["commit"]==candidate and proof["tree"]==at("rev-parse","HEAD^{tree}")
                 assert proof["local_exit"]==proof["remote"]["Exit"]==0
                 assert count()==before+2
+                report=invoke("status",session)["report"]
+                assert report["Commit"]==candidate and report["Tree"]==proof["tree"]
+                assert [line["Conclusion"] for line in report["Checks"]]==["PASS","PASS"],report
+                assert report["HumanAcceptance"]=="unrecorded"
+                assert remote("desktop",task,"ui","denied")["Conclusion"]=="PENDING"
+                snapshot=invoke("usage",session,"--json")["nodes"][peer]
+                assert snapshot["observed"]["total_tokens"] is None and snapshot["coverage"]=="unknown"
+                assert invoke("status","--refresh",session)["report"]["Nodes"][task]["Connection"]=="online"
+                assert invoke("usage",session,"--json")["nodes"][peer]==snapshot
                 print("M2 verified",json.dumps(proof),flush=True)
                 (other/"slow").touch()
                 then = time.monotonic()
@@ -559,6 +596,9 @@ def test_remote(binary):
                 remote("reply",task,"inspect","VERIFY_M2","--mode","verify")
                 inspected = wait_for("remote:"+task)[0]["Last"]
                 assert inspected["Outcome"]=="done" and candidate in inspected["Message"]
+                denied=remote("desktop",task,"ui","ended")
+                assert denied["Conclusion"]=="PENDING" and "grant" in denied["Reason"],denied
+                assert (other/"actions").read_text().splitlines()[-1]=="desktop"
                 task = "platform"
                 remote("reply",task,"defect","test","--base",candidate,"--mode","verify","--check","bad")
                 assert wait_for("remote:"+task)[0]["Last"]["Status"]=="failed"
