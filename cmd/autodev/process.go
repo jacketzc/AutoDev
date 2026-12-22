@@ -246,7 +246,7 @@ func runProcess(dir, id string, arg string) error {
 			return err
 		}
 	}
-	result := Result{Exit: -1, BeforeLaunch: r.Role == "worker"}
+	result := Result{Exit: -1, BeforeLaunch: r.Role == "worker" || r.Role == "proxy"}
 	defer func() {
 		result.Finished = time.Now()
 		if err := writeJSON(filepath.Join(path, "result.json"), result); err != nil {
@@ -299,7 +299,7 @@ func runProcess(dir, id string, arg string) error {
 	if err := runManagedProcess(dir, path, s, r, "", p, files, control, stopping, &result); err != nil {
 		return fail(err)
 	}
-	if r.Role == "worker" || r.Role == "reviewer" {
+	if r.Role == "proxy" || r.Role == "worker" || r.Role == "reviewer" {
 		if s.Agent == codexAgent {
 			result.Thread, result.Turn, _ = executionEvents(filepath.Join(path, "stdout"), r.Resume)
 		}
@@ -405,7 +405,7 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 	}
 	cmd.Dir, cmd.Stdout, cmd.Stderr = r.Tree, stdout, stderr
 
-	if s.Agent == codexAgent && (r.Role == "worker" || r.Role == "reviewer") {
+	if s.Agent == codexAgent && (r.Role == "proxy" || r.Role == "worker" || r.Role == "reviewer") {
 		cmd.Stdin = strings.NewReader(r.Prompt)
 	}
 	var input *workerInput

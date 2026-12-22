@@ -169,6 +169,49 @@ DSH Proxy 通过 `autodev_managed` 和原生审批协调开发。Worker 和 Revi
 
 Worker 和 Reviewer 保留各自的沙盒与返工限制。强制清理、记录验收或交付需切回逐次审批并获得明确授权。远程 Git 和发布仍需单独授权。`--approve-for-me` 仅用于 Codex。[权限与审计](docs/BEHAVIOR.md#dsh-权限与审计)
 
+## SSH 委派（M1，仅 Codex）
+
+两端安装本阶段构建的 AutoDev，让非交互 SSH 环境能找到 `autodev`、Git 和 Codex。沿用系统 SSH Host、主机密钥校验和原生审批。只使用已授权的主机和可信仓库。接收默认关闭。仅在受托用户的配置目录（与 `config.toml` 同级）创建 `receiver.json`。Linux 默认为 `~/.config/autodev/`，Windows 为 `%APPDATA%\autodev\`。例如 Windows 上允许搜索 D 盘的项目目录：
+
+```json
+{"Enabled":true,"Roots":["D:/src"]}
+```
+
+Linux 上也可以只允许一个明确的映射：
+
+```json
+{"Enabled":true,"Projects":{"github.com/jacketzc/AutoDev":"/home/dev/src/AutoDev"}}
+```
+
+`Roots` 只搜索直接子目录中的普通 Git 检出。重复匹配须用 `Projects` 指定唯一检出。两端的主仓库都须有相同的网络 origin 身份（主机、可选端口和区分大小写的路径，去掉用户信息和末尾的 `.git`）和完整提交。无需修改项目配置，不会克隆、拉取或同步改动。
+
+在主控用户终端登记已有 SSH 别名。以 `win-dev` 为例：
+
+```sh
+autodev remote add win-dev
+autodev remote list
+autodev remote check win-dev
+autodev --agent codex .
+```
+
+向主 Proxy 一次提出“请在本机和 win-dev 上验证当前提交，汇总同一候选的结果”。主 Proxy 可用以下命令。手动复验时在主控会话环境中执行，或用 `AUTODEV_SESSION` 指定主控会话 ID。示例使用 POSIX Shell，PowerShell 可用 `$base = git rev-parse HEAD` 取得提交。每项新需求使用受托机上唯一的 ID。
+
+```sh
+base=$(git rev-parse HEAD)
+autodev remote submit win-dev check-42 "$base" "只读检查当前提交并报告平台和测试结果"
+autodev remote status check-42
+autodev remote result check-42
+autodev remote reply check-42 followup-1 "在同一提交上补充检查 Git 版本"
+autodev remote stop check-42 pause
+```
+
+- 协议 v1 通过 `ssh -T -- HOST autodev _receive` 的标准输入输出传 JSON。check 探测版本、平台、Git 与 Codex 可执行性、CPU 数和并发上限。登录、模型额度及沙盒权限以实际执行为准。任务只传文本，不传附件、凭据或本地路径参数。
+- 主控会话下的 `delegations/ID/state.json` 保存任务、待处理操作和最近回执。受托机在用户数据目录的 `received/` 保存去重记录，执行证据在受托会话的 `runs/RUN/`。同一 ID 重试须保持内容一致。失去启动回执时先查原 ID，只有确认缺失后显式重试原提交才会再次发起。每次新回复也需独立的回复 ID。
+- 查看 `connection`、`pending` 和 `last.Status`。离线时 `last` 是缓存。只有在线、无待处理操作、执行完成且远端工作树干净并停在指定提交时，`same_candidate` 才为真。还须核对本机候选、`last.Message` 和实际验证证据。受托 Proxy 无权再委派、追加额度、验收或交付。若原生权限不足，保留现场并检查 `last.Issue` 和受托机对应运行日志。
+- 普通退出不停止任务。`remote stop ID` 默认暂停，确认停止后用新回复恢复原线程。`cancel`、`abandon` 终止本项委派并保留现场。主控 `autodev stop [--cancel|--abandon] SESSION_ID` 也转发意图。失联后用 `remote status ID` 重连，优先补发停止，直到 pending 清空且状态为 stopped。完成后可在会话外运行 `autodev remote remove win-dev`，移除登记不删除既有任务。
+
+**真机复验**　在两台已授权的 Linux 和 Windows 机器上分别配置接收与对方的 SSH 别名。使用两边已有的测试提交，按上例提交一个持续约一分钟的只读任务。确认收到启动回执后退出主控并断开测试连接，重连后查原 ID，核对 Session、Run 和 Thread，重复同一提交应保留原 Run。回复应产生新 Run 并沿用 Thread。另起长任务，在断网时取消，重连查到 stopped 后核对受托会话状态及子进程退出。交换两机角色重复。若 Windows 断线中止 Runner，保留该 Run 的日志与进程证据。当前版本无常驻接收服务。
+
 ## 演示
 
 ![AutoDev 真实开发演示](docs/assets/demo.gif)

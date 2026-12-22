@@ -30,6 +30,7 @@ const usage = `AutoDev v` + version + `
   autodev config [--edit]        show effective TOML or edit the user file
   autodev session grant-remedy SESSION_ID --task NAME [--count N]
                                    grant extra repair attempts while the native Proxy is closed
+  autodev remote add|list|check|remove [SSH_HOST]
   autodev tools                   describe Proxy commands
   autodev --version
 Use --approve-for-me as a prefix to use native Codex automatic approval review.
@@ -37,6 +38,10 @@ DeepSeek follows the TUI permission preset. Full access runs development tasks u
 Use AUTODEV_CONFIG_FILE for an optional per-invocation TOML override.`
 
 const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
+  remote list | remote check SSH_HOST
+  remote submit SSH_HOST ID FULL_COMMIT TEXT
+  remote status ID | remote result ID | remote reply ID REPLY_ID TEXT
+  remote stop ID [pause|cancel|abandon]
   repo add PATH
   repo list
   agent models                     list Codex models and supported effort levels
@@ -98,6 +103,22 @@ func main() {
 var errDSHAutoReview = errors.New("--approve-for-me is only supported for Codex. DeepSeek follows the TUI permission preset (/permission)")
 
 func dispatch(args []string) error {
+	if id := os.Getenv("AUTODEV_SESSION"); id != "" && (len(args) == 0 || args[0] != "_run") {
+		if _, s, err := sessionID(id); err == nil && s.Delegation != "" {
+			if len(args) == 0 {
+				return errors.New("nested session forbidden")
+			}
+			switch args[0] {
+			case "tools", "agent", "git", "status", "--version":
+			case "session":
+				if len(args) < 2 || args[1] != "round" {
+					return errors.New("session decisions belong to the controller")
+				}
+			default:
+				return errors.New("delegated session permits only local agent, git and inspection tools")
+			}
+		}
+	}
 	if len(args) == 0 {
 		return startSession(".", "")
 	}
@@ -145,6 +166,13 @@ func dispatch(args []string) error {
 		fmt.Println("autodev v" + version)
 	case "tools":
 		fmt.Println(toolHelp)
+	case "remote":
+		return remoteCommand(args[1:])
+	case "_receive":
+		if len(args) != 1 || os.Getenv("AUTODEV_ROLE") != "" {
+			return errors.New("invalid receiver invocation")
+		}
+		return receiveRemote()
 	case "_dsh":
 		return dispatchDSH(args[1:])
 	case "_run":
@@ -318,10 +346,19 @@ func startSession(path, selected string) error {
 		return errDSHAutoReview
 	}
 	s := Session{Version: 4, Agent: selected, ID: newID(), Project: project, StartDir: startDir, Created: time.Now()}
+	dir := filepath.Join(storage(), s.ID)
+	if err := initializeSession(dir, s); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "AutoDev session", s.ID, "in", integration(dir))
+	return proxy(dir, s, false)
+}
+
+func initializeSession(dir string, s Session) error {
 	if err := os.MkdirAll(storage(), 0700); err != nil {
 		return err
 	}
-	dir := filepath.Join(storage(), s.ID)
+	project := s.Project
 	for _, sub := range []string{"trees", "runs", "tasks", "notes"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
 			return err
@@ -346,8 +383,7 @@ func startSession(path, selected string) error {
 			fmt.Fprintln(os.Stderr, "Original worktree has uncommitted changes. The integration worktree starts at", project.Base)
 		}
 	}
-	fmt.Fprintln(os.Stderr, "AutoDev session", s.ID, "in", integration(dir))
-	return proxy(dir, s, false)
+	return nil
 }
 
 func sessionID(id string) (string, Session, error) {
@@ -475,6 +511,9 @@ func verifyProxyDir(dir string, s Session) error {
 }
 
 func proxy(dir string, s Session, recoverMode bool) error {
+	if s.Delegation != "" {
+		return errors.New("use remote reply for delegated sessions")
+	}
 	lease, err := lock(filepath.Join(dir, "proxy.lock"), false)
 	if err != nil {
 		return fmt.Errorf("cannot launch Proxy: %w", err)
@@ -675,7 +714,7 @@ func inspect(dir string, s Session) error {
 			allowances[task.ID] = authorizedRemedies(task, used)
 		}
 	}
-	return emit(map[string]any{"remedy_allowances": allowances, "session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
+	return emit(map[string]any{"delegations": subdirs(filepath.Join(dir, "delegations")), "remedy_allowances": allowances, "session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
 }
 
 func stopSession(dir string, s Session, intent string) error {
@@ -683,6 +722,13 @@ func stopSession(dir string, s Session, intent string) error {
 		current, err := loadSession(dir)
 		if err != nil {
 			return err
+		}
+		if current.Delegation != "" && intent == "pause" {
+			if current.Intent == "cancel" || current.Intent == "abandon" {
+				return errors.New("terminal delegation cannot be paused")
+			}
+			// Fence even a second pause that supersedes an in-flight resume.
+			current.PauseID = newID()
 		}
 		current.Intent = intent
 		return saveSession(dir, current)
@@ -692,7 +738,7 @@ func stopSession(dir string, s Session, intent string) error {
 	var issues []error
 	for _, id := range subdirs(filepath.Join(dir, "runs")) {
 		r, err := loadRun(dir, id)
-		if err == nil && (r.Role == "worker" || r.Role == "reviewer" || r.Role == "desktop") {
+		if err == nil && (r.Role == "worker" || r.Role == "reviewer" || r.Role == "desktop" || r.Role == "proxy") {
 			err = stopRun(dir, r, intent)
 		}
 		if err != nil {
@@ -705,6 +751,13 @@ func stopSession(dir string, s Session, intent string) error {
 		err := control.Child.interrupt()
 		if err != nil && !errors.Is(err, os.ErrProcessDone) {
 			issues = append(issues, err)
+		}
+	}
+	if s.Delegation == "" {
+		for _, id := range subdirs(filepath.Join(dir, "delegations")) {
+			if _, err := os.Stat(filepath.Join(dir, "delegations", id, "state.json")); !errors.Is(err, os.ErrNotExist) {
+				issues = append(issues, controlRemote(dir, s, []string{"stop", id, intent}, false))
+			}
 		}
 	}
 	return errors.Join(issues...)

@@ -45,7 +45,7 @@ Use the executable in AUTODEV_BIN (PowerShell: & "$env:AUTODEV_BIN" tools, CMD: 
 
 func proxyInstructions(agent string, c Config) string {
 	if agent == codexAgent {
-		return commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools
+		return commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools + "\nWhen useful for authorized cross-platform work, use remote list/check and remote submit via tools with a unique ID and shared full commit. Poll status/result, reply by ID. Only combine evidence for the same clean candidate. Report missing commits and pending stops."
 	}
 	route := dshModelRoute(c)
 	options := fmt.Sprintf("DSH uses provider %s with configured model %s. Use only models supported by this route. DSH effort levels are off, low, high and max. Use high for substantive work.", route.Provider, route.Model)
@@ -246,6 +246,10 @@ func agentCommand(dir string, r Run, c Config) []string {
 	}
 	args = append(args, "--json", "-o", filepath.Join(runDir(dir, r.ID), "message"))
 	policy := "workspace-write"
+	if r.Role == "proxy" {
+		roots, _ := json.Marshal([]string{dir})
+		args = append(args, "-c", "sandbox_workspace_write.writable_roots="+string(roots), "-c", "developer_instructions="+strconv.Quote(delegatedInstructions))
+	}
 	if r.Role == "reviewer" {
 		policy = "read-only"
 		args = append(args, "-c", `approval_policy="never"`, "--output-schema", filepath.Join(dir, "review-schema.json"))

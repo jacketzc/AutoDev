@@ -21,7 +21,23 @@ def check_proxy_roots(tree):
     assert Path(tree).samefile(Path.cwd()) and Path(tree).name == "integration"
     assert roots == [[str(Path(tree).parent)]], roots
 
-if args[0] == "app-server":
+# When armed by fake SSH, intercept the Runner's worktree check before
+# startManaged. The receiver itself and all Git operations still use real Git.
+if args[0] == "-C" and os.getenv("TEST_GIT"):
+    if os.getenv("AUTODEV_ROLE") == "proxy" and "--show-toplevel" in args:
+        arm = Path(os.environ["TEST_LOG"]).parent/"arm"
+        if arm.exists():
+            arm.rename(arm.with_name("ready"))
+            runs = Path(args[1]).parent/"runs"
+            deadline = time.monotonic() + 20
+            while not any(runs.glob("*/stop.json")):
+                assert time.monotonic() < deadline
+                time.sleep(.02)
+    sys.exit(subprocess.call([os.environ["TEST_GIT"], *args]))
+
+if args[0] == "--version":
+    print("codex-cli fixture")
+elif args[0] == "app-server":
     for line in sys.stdin:
         request = json.loads(line)
         method = request["method"]
@@ -62,9 +78,34 @@ elif args[0] == "resume":
     sys.exit(int(os.getenv("AUTODEV_TEST_PROXY_EXIT_CODE", "0")))
 elif args[0] == "exec":
     prompt = sys.stdin.read()
+    if prompt == "BEFORE_EVENT":
+        Path(os.environ["TEST_LOG"]+".started").touch()
+        time.sleep(30)
     thread = args[-2] if args[1] == "resume" else str(uuid.uuid4())
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
+    if os.getenv("AUTODEV_ROLE") == "proxy":
+        check_proxy_roots(Path.cwd())
+        with Path(os.environ["TEST_LOG"]).open("a") as log:
+            print(thread, file=log)
+        if "HOLD" in prompt:
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            Path(os.environ["TEST_LOG"]+".pid").write_text(str(child.pid))
+            child.wait()
+        if "TOOLS" in prompt:
+            binary = os.environ["AUTODEV_BIN"]
+            def tool(*argv):
+                return json.loads(subprocess.check_output([binary, "agent", *argv]))
+            worker = tool("start","worker","--task","local","--model","general","--effort","medium","--prompt","fixture")["id"]
+            assert tool("wait","--timeout","15s",worker)[0]["Result"]["Exit"] == 0
+            review = tool("start","reviewer","--for",worker,"--model","strong","--effort","high","--prompt","review")["id"]
+            assert tool("wait","--timeout","15s",review)[0]["Result"]["Review"]["Verdict"] == "PASS"
+            for argv in [["remote","list"],["session","record","--kind","acceptance"],
+                         ["session","grant-remedy",os.environ["AUTODEV_SESSION"]]]:
+                assert subprocess.run([binary,*argv]).returncode != 0
+        Path(args[args.index("-o")+1]).write_text("verified " + prompt)
+        emit({"type":"turn.completed"})
+        sys.exit(0)
     if "HOLD" in prompt or os.getenv("AUTODEV_TEST_HOLD"):
         time.sleep(30)
     if "AFTER_PROXY_EXIT" in prompt:
