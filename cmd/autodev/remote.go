@@ -164,6 +164,21 @@ func (d delegation) development() remoteRequest {
 	return task
 }
 
+// A status refresh or session pause cannot replace the execution evidence
+// of an already finished task. Only an explicit reply can start another run.
+func (d delegation) snapshotError(action string, r remoteResponse) string {
+	if d.Last.Session != "" && r.Session != d.Last.Session {
+		return "remote session missing or changed; inspect receiver"
+	}
+	if action == "reply" || r.Intent == "cancel" || r.Intent == "abandon" || r.Status == "stopped" || r.Status == "stopping" {
+		return ""
+	}
+	if d.Last.completed() && (r.Intent == "pause" || d.Last.Intent == "pause") && (r.Intent != "pause" || !sameExecution(d.Last, r)) {
+		return "paused execution evidence changed; inspect receiver"
+	}
+	return ""
+}
+
 func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	if len(a) < 2 {
 		return errors.New("missing delegation ID")
@@ -223,6 +238,9 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	}
 	if err != nil && !(fresh && action == "submit") {
 		return err
+	}
+	if (action == "collect" || action == "confirm") && (s.Intent != "" || d.Pending != nil) {
+		return errors.New("resume controller and reconcile pending operations before using results")
 	}
 	var materials []byte
 	if action == "submit" {
@@ -327,8 +345,8 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 		action == "submit" && !fresh && d.Pending != nil && d.Pending.Action == "submit" {
 		r, transportErr = send(d.Task)
 	}
-	if transportErr == nil && r.Error == "" && d.Last.Session != "" && r.Session != d.Last.Session {
-		r.Error = "remote session missing or changed; inspect receiver"
+	if transportErr == nil && r.Error == "" {
+		r.Error = d.snapshotError(op.Action, r)
 	}
 	if transportErr != nil {
 		d.Connection = "offline"

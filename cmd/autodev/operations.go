@@ -41,7 +41,7 @@ func integrateCommand(dir string, s Session, args []string) error {
 	}
 	var r integrationSource
 	if *remote != "" {
-		if s.Agent != codexAgent || s.Delegation != "" || !identifier.MatchString(*remote) || !filepath.IsLocal(*remote) || *reason != "" || *review != "" && *resolved == "" {
+		if s.Intent != "" || s.Agent != codexAgent || s.Delegation != "" || !identifier.MatchString(*remote) || !filepath.IsLocal(*remote) || *reason != "" || *review != "" && *resolved == "" {
 			return errors.New("invalid remote integration or review options")
 		}
 		root := filepath.Join(dir, "delegations", *remote)
@@ -58,8 +58,18 @@ func integrateCommand(dir string, s Session, args []string) error {
 			return errors.New("collect the completed delegation first")
 		}
 		var product remoteResponse
-		if readJSON(filepath.Join(root, "product-"+d.Last.Run+".json"), &product) != nil || !reflect.DeepEqual(product, d.Last) {
+		if readJSON(filepath.Join(root, "product-"+d.Last.Run+".json"), &product) != nil || !sameExecution(product, d.Last) {
 			return errors.New("missing or changed collection evidence")
+		}
+		if d.Last.Intent == "pause" {
+			// Recheck the receiver worktree and review after the controller resumes.
+			current, err := exchange(d.Host, remoteRequest{Action: "status", ID: *remote, Key: d.Task.Key})
+			if err != nil {
+				return err
+			}
+			if current.Intent != "pause" || !sameExecution(d.Last, current) {
+				return errors.New("paused remote result changed; inspect remote status")
+			}
 		}
 		if err := checkProduct(s.Project.Path, d.development(), product); err != nil {
 			return err

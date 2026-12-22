@@ -32,8 +32,8 @@ func pollRemote(ctx context.Context, dir, id string, out chan<- remoteEvent) {
 		if err == nil {
 			if r.Error != "" {
 				err = errors.New(r.Error)
-			} else if d.Last.Session != "" && r.Session != d.Last.Session {
-				err = errors.New("remote session changed")
+			} else if problem := d.snapshotError("status", r); problem != "" {
+				err = errors.New(problem)
 			}
 		}
 		if gate, busy := lock(filepath.Join(root, "lock"), false); busy == nil {

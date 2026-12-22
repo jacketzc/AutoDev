@@ -478,12 +478,6 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 		return err
 	}
 	defer lease.Close()
-	if item.Mode == "develop" && item.DevelopBase != "" && item.Base != item.DevelopBase {
-		if err := advanceDevelopment(dir, s, item.Base); err != nil {
-			return err
-		}
-		item.DevelopBase = item.Base
-	}
 	if r.BeforeLaunch {
 		// The stopped turn never reached Codex. Carry its unconsumed request
 		// forward only on an explicit, fresh reply, preserving reply deduplication.
@@ -528,7 +522,12 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 	item.Run, item.Issue = run.ID, ""
 	// Reserve the exact run durably before spawning. A crash in this window is
 	// interrupted, never permission to spawn a second copy.
-	if err := writeJSON(path, item); err != nil {
+	if item.Mode == "develop" && item.DevelopBase != "" && item.Base != item.DevelopBase {
+		err = advanceDevelopment(dir, s, path, item)
+	} else {
+		err = writeJSON(path, item)
+	}
+	if err != nil {
 		return err
 	}
 	err = withState(dir, func() error {
@@ -752,11 +751,55 @@ func remoteBlocker(path string) string {
 	return ""
 }
 
-// Advance only the delegated worktrees on an explicit development increment.
-// Keep the old branch tips, native thread, Worker task and all charged rounds.
-func advanceDevelopment(dir string, s Session, base string) error {
+// switch may report a failing post-checkout hook after moving HEAD. Only
+// switch back from our own clean increment, with the old branch still pinned.
+type developmentSwitch struct {
+	tree, original, head, next string
+}
+
+func (step developmentSwitch) restore(project Project, base string) error {
+	if err := verifyTree(project, step.tree); err != nil {
+		return err
+	}
+	branch, err := git(step.tree, "symbolic-ref", "HEAD")
+	if err != nil {
+		return err
+	}
+	if branch == step.original {
+		return verifySource(step.tree, step.head)
+	}
+	pinned, err := commit(step.tree, step.original)
+	if err != nil || pinned != step.head || branch != "refs/heads/"+step.next || verifySource(step.tree, base) != nil {
+		return fmt.Errorf("cannot safely restore %s to %s at %s; inspect Git state", step.tree, step.original, step.head)
+	}
+	if _, err := git(step.tree, "switch", "--no-overwrite-ignore", "--no-guess", "--", strings.TrimPrefix(step.original, "refs/heads/")); err != nil {
+		return err
+	}
+	return verifySource(step.tree, step.head)
+}
+
+// Check additions against ignored files before switching either tree. Git's
+// --no-overwrite-ignore is still required for path conflicts and races.
+func preflightDevelopment(tree, old, base string) error {
+	added, err := git(tree, "diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", old, base, "--")
+	if err != nil || added == "" {
+		return err
+	}
+	for _, name := range strings.Split(strings.TrimSuffix(added, "\x00"), "\x00") {
+		if info, err := os.Lstat(filepath.Join(tree, filepath.FromSlash(name))); err == nil && !info.IsDir() {
+			return fmt.Errorf("cannot switch %s: would overwrite %s", tree, name)
+		}
+	}
+	return nil
+}
+
+// Hold both tree locks through publication of the new run reservation.
+func advanceDevelopment(dir string, s Session, path string, item *receipt) (failure error) {
+	base := item.Base
 	trees := []string{integration(dir)}
 	var task Task
+	var previous string
+	baseline := filepath.Join(dir, "tasks", s.Delegation+".base.json")
 	err := readJSON(taskPath(dir, s.Delegation), &task)
 	if err == nil {
 		if _, pending, err := pendingProxyRound(dir, task); err != nil || pending {
@@ -766,6 +809,7 @@ func advanceDevelopment(dir string, s Session, base string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	var steps []developmentSwitch
 	for _, tree := range trees {
 		guard, err := treeLock(tree)
 		if err != nil {
@@ -778,21 +822,69 @@ func advanceDevelopment(dir string, s Session, base string) error {
 		if err := cleanTree(tree); err != nil {
 			return err
 		}
-	}
-	for _, tree := range trees {
-		if current, err := head(tree); err == nil && current == base {
-			continue
-		}
-		branch := "autodev/" + s.ID + "/increment-" + newID()
-		if _, err := git(tree, "switch", "--no-overwrite-ignore", "-c", branch, base); err != nil {
+		current, err := head(tree)
+		if err != nil {
 			return err
 		}
-		if err := verifySource(tree, base); err != nil {
+		if current == base {
+			continue
+		}
+		branch, err := git(tree, "symbolic-ref", "HEAD")
+		if err != nil || !strings.HasPrefix(branch, "refs/heads/autodev/"+s.ID+"/") {
+			return fmt.Errorf("expected a managed branch in %s", tree)
+		}
+		if err := preflightDevelopment(tree, current, base); err != nil {
+			return err
+		}
+		steps = append(steps, developmentSwitch{tree, branch, current, "autodev/" + s.ID + "/increment-" + newID()})
+	}
+	if len(trees) > 1 {
+		if err := readJSON(baseline, &previous); err != nil {
+			return err
+		}
+	}
+	attempted := 0
+	publishingBase := false
+	defer func() {
+		if failure == nil {
+			return
+		}
+		// A parent-directory sync error can follow a successful atomic rename.
+		var saved receipt
+		if err := readJSON(path, &saved); err != nil {
+			failure = errors.Join(failure, fmt.Errorf("cannot confirm reservation; inspect receiver: %w", err))
+			return
+		}
+		if saved.Run == item.Run {
+			return
+		}
+		if publishingBase {
+			var current string
+			if err := readJSON(baseline, &current); err != nil || current != base && current != previous {
+				failure = errors.Join(failure, errors.New("inspect changed Worker baseline"))
+			} else if current == base {
+				failure = errors.Join(failure, writeJSON(baseline, previous))
+			}
+		}
+		for i := attempted - 1; i >= 0; i-- {
+			failure = errors.Join(failure, steps[i].restore(s.Project, base))
+		}
+	}()
+	for _, step := range steps {
+		attempted++
+		if _, err := git(step.tree, "switch", "--no-overwrite-ignore", "-c", step.next, base); err != nil {
+			return err
+		}
+		if err := verifySource(step.tree, base); err != nil {
 			return err
 		}
 	}
 	if len(trees) > 1 {
-		return writeJSON(filepath.Join(dir, "tasks", s.Delegation+".base.json"), base)
+		publishingBase = true
+		if err := writeJSON(baseline, base); err != nil {
+			return err
+		}
 	}
-	return nil
+	item.DevelopBase = base
+	return writeJSON(path, item)
 }

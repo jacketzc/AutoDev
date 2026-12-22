@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -125,10 +126,29 @@ func productEvidence(dir string, s Session, run Run, r *remoteResponse) error {
 
 func passing(verdict string) bool { return verdict == "PASS" || verdict == "PASS_WITH_NOTES" }
 
+// Stopped acknowledges control of the session. The receiver reports an
+// interrupted execution as stopped, never finished with a done outcome.
+func (r remoteResponse) completed() bool {
+	if r.Status != "finished" || r.Outcome != "done" || r.Dirty || r.BeforeLaunch || r.Error != "" || r.Issue != "" {
+		return false
+	}
+	return r.Intent == "" && !r.Stopped || r.Intent == "pause" && r.Stopped && identifier.MatchString(r.PauseID)
+}
+
+// Both snapshots must be independently usable. Only pause control metadata
+// may change between completion, collection and integration.
+func sameExecution(a, b remoteResponse) bool {
+	if !a.completed() || !b.completed() {
+		return false
+	}
+	a.Intent, a.Stopped, a.PauseID = b.Intent, b.Stopped, b.PauseID
+	return reflect.DeepEqual(a, b)
+}
+
 func validateProduct(task remoteRequest, r remoteResponse) error {
 	p := r.Review
-	if task.Mode != "develop" || r.Mode != "develop" || r.Key != task.Key || r.ID != task.ID || r.Status != "finished" || r.Outcome != "done" ||
-		r.Intent != "" || r.Dirty || r.Base != task.Base || !fullCommit.MatchString(r.Head) || r.Head == task.Base ||
+	if task.Mode != "develop" || r.Mode != "develop" || r.Key != task.Key || r.ID != task.ID || !r.completed() ||
+		r.Base != task.Base || !fullCommit.MatchString(r.Head) || r.Head == task.Base ||
 		!fullCommit.MatchString(r.Tree) || !identifier.MatchString(r.Session) || !identifier.MatchString(r.Run) ||
 		p == nil || p.Tree != r.Tree || p.Base != task.Base || !fullCommit.MatchString(p.Head) || !identifier.MatchString(p.Run) || !passing(p.Verdict) || strings.TrimSpace(p.Verification) == "" {
 		return errors.New("missing or mismatched Develop result and review")
@@ -182,7 +202,8 @@ func collect(dir string, s Session, d delegation) error {
 		if got.Error != "" {
 			return errors.New(got.Error)
 		}
-		if got.Session != r.Session || got.Run != r.Run || got.Head != r.Head || got.Tree != r.Tree || validateProduct(task, got) != nil || *got.Review != *r.Review {
+		got.Size = 0 // export framing only
+		if !sameExecution(r, got) {
 			return errors.New("remote candidate changed during collection")
 		}
 		if err := importBundle(tree, task.Key, task.Base, r.Head, path); err != nil {
@@ -230,7 +251,18 @@ func localCheck(dir string, s Session, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := launch(dir, r, roleEnv(r.Role, dir, bin), guard); err != nil {
+	// Serialize registration with stopSession's intent write before it scans runs.
+	err = withState(dir, func() error {
+		current, err := loadSession(dir)
+		if err != nil {
+			return err
+		}
+		if current.Intent != "" {
+			return fmt.Errorf("session intent is %s", current.Intent)
+		}
+		return launch(dir, r, roleEnv(r.Role, dir, bin), guard)
+	})
+	if err != nil {
 		return err
 	}
 	return emit(map[string]string{"id": r.ID, "commit": base, "logs": runDir(dir, r.ID)})
@@ -238,7 +270,7 @@ func localCheck(dir string, s Session, args []string) error {
 
 func confirm(dir string, s Session, d delegation, id string) error {
 	r := d.Last
-	if !identifier.MatchString(r.Run) || !identifier.MatchString(r.Session) || d.Pending != nil || r.Mode != "verify" || r.Base != r.Head || r.Status != "finished" || r.Outcome != "done" || r.Dirty || r.Intent != "" || r.Check != "" && (r.Exit == nil || *r.Exit != 0) {
+	if !identifier.MatchString(r.Run) || !identifier.MatchString(r.Session) || d.Pending != nil || r.Mode != "verify" || r.Base != r.Head || r.ID != d.Task.ID || r.Key != d.Task.Key || !r.completed() || r.Check != "" && (r.Exit == nil || *r.Exit != 0) {
 		return errors.New("remote verification incomplete")
 	}
 	if name, err := remoteRepo(s.Project.Path); err != nil || name != d.Task.Repo {

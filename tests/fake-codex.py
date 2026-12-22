@@ -24,6 +24,13 @@ def check_proxy_roots(tree):
 # When armed by fake SSH, intercept the Runner's worktree check before
 # startManaged. The receiver itself and all Git operations still use real Git.
 if args[0] == "-C" and os.getenv("TEST_GIT"):
+    if os.getenv("TEST_VERIFY_GATE") and "--show-toplevel" in args:
+        gate = Path(os.environ["TEST_VERIFY_GATE"])
+        (gate/"loaded").touch()
+        deadline = time.monotonic() + 20
+        while not (gate/"release").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
     if os.getenv("AUTODEV_ROLE") == "proxy" and "--show-toplevel" in args:
         arm = Path(os.environ["TEST_LOG"]).parent/"arm"
         if arm.exists():
