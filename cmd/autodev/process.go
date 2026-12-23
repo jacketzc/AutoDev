@@ -275,7 +275,13 @@ func runProcess(dir, id string, arg string) error {
 			return true
 		}
 		if r.Role == "desktop" && r.From != "" {
-			return !managedDesktopLive(dir, r)
+			if err := checkManagedDesktop(dir, r); err != nil {
+				if !result.Stopped {
+					fmt.Fprintln(os.Stderr, err)
+				}
+				return true
+			}
+			return false
 		}
 		if r.Role == "desktop" {
 			c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))

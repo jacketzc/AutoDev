@@ -20,7 +20,8 @@ func init() {
 }
 
 func TestDesktopChild(t *testing.T) {
-	if os.Getenv("AUTODEV_DESKTOP_FIXTURE") == "" {
+	fixture := os.Getenv("AUTODEV_DESKTOP_FIXTURE")
+	if fixture == "" {
 		t.Skip("subprocess only")
 	}
 	if os.Getenv("AUTODEV_ROLE") == "desktop" {
@@ -38,20 +39,32 @@ func TestDesktopChild(t *testing.T) {
 			return
 		}
 	}
-	time.Sleep(45 * time.Second)
+	// The Proxy must outlive every case until stopRun, including on slow
+	// Windows hosts. Do not orphan the fixture if the test process exits.
+	var owner process
+	if err := readJSON(fixture, &owner); err != nil {
+		t.Fatal(err)
+	}
+	for owner.alive() {
+		time.Sleep(time.Second)
+	}
 }
 
 func TestManagedDesktop(t *testing.T) {
 	for _, key := range []string{"XDG_DATA_HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"} {
 		t.Setenv(key, t.TempDir())
 	}
-	t.Setenv("AUTODEV_DESKTOP_FIXTURE", "1")
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
+	owner, err := identity(os.Getpid())
+	must(err)
+	fixture := filepath.Join(t.TempDir(), "owner.json")
+	must(writeJSON(fixture, owner))
+	t.Setenv("AUTODEV_DESKTOP_FIXTURE", fixture)
 	repo := t.TempDir()
 	dshTestGit(t, repo, "init", "-b", "main")
 	commit := func(msg string) string {
@@ -167,7 +180,7 @@ func TestManagedDesktop(t *testing.T) {
 		must(err)
 		// Mirror serveDesktop and controlDesktop only while awaiting startup.
 		// All renewals finish before a disconnect or revocation is simulated.
-		nextPulse := time.Now()
+		nextPulse := time.Now().Add(time.Second)
 		waitMarker(run, marker, func() error {
 			if err := v.tick(); err != nil {
 				return err

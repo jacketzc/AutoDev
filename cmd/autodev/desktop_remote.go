@@ -562,16 +562,36 @@ func (v *desktopService) start(call desktopCall) error {
 
 // Runner checks both independent liveness signals. A completed SSH command
 // alone says nothing about connectivity. Old heartbeats cannot revive a run.
-func managedDesktopLive(dir string, r Run) bool {
+func checkManagedDesktop(dir string, r Run) error {
 	var g desktopGrant
 	var c desktopCall
 	var health desktopHealth
-	if readJSON(filepath.Join(dir, "desktop.json"), &g) != nil || g.Managed == nil || g.Token != r.From || g.Scope != r.Task ||
-		g.Managed.Ticket != r.DesktopTicket || g.Managed.Server != r.Owner || g.Managed.Commit != r.Base || !slices.Equal(g.Managed.Command, r.Args) ||
-		g.Mode == "temporary" && g.Used != r.ID || !g.Managed.Child.alive() || !g.Managed.Runner.alive() || stopRequested(runDir(dir, r.From)) ||
-		readJSON(filepath.Join(dir, "desktop-call.json"), &c) != nil || c.Ticket != g.Managed.Ticket || c.Run != r.ID || !recent(c.Last, desktopTTL) ||
-		readJSON(filepath.Join(dir, "desktop-health.json"), &health) != nil || health.Ticket != c.Ticket || !recent(health.At, 3*time.Second) {
-		return false
+	// Use the existing directory-relative reader. On Windows these handles
+	// share delete access with atomic heartbeat replacement.
+	root, err := openUsageRoot(dir)
+	if err != nil {
+		return errors.New("desktop session unavailable")
 	}
-	return true
+	defer root.Close()
+	if readUsageJSON(root, "desktop.json", &g) != nil || g.Managed == nil || g.Token != r.From || g.Scope != r.Task ||
+		g.Managed.Ticket != r.DesktopTicket || g.Managed.Server != r.Owner || g.Managed.Commit != r.Base || !slices.Equal(g.Managed.Command, r.Args) ||
+		g.Mode == "temporary" && g.Used != r.ID {
+		return errors.New("desktop grant unavailable or changed")
+	}
+	if !g.Managed.Child.alive() || !g.Managed.Runner.alive() || stopRequested(runDir(dir, r.From)) {
+		return errors.New("desktop Proxy exited or stopping")
+	}
+	if readUsageJSON(root, "desktop-call.json", &c) != nil || c.Ticket != g.Managed.Ticket || c.Run != r.ID {
+		return errors.New("desktop request unavailable or changed")
+	}
+	if !recent(c.Last, desktopTTL) {
+		return fmt.Errorf("invalid request age %v", time.Since(c.Last))
+	}
+	if readUsageJSON(root, "desktop-health.json", &health) != nil || health.Ticket != c.Ticket {
+		return errors.New("desktop health unavailable or changed")
+	}
+	if !recent(health.At, 3*time.Second) {
+		return fmt.Errorf("invalid health age %v", time.Since(health.At))
+	}
+	return nil
 }
