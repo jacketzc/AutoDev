@@ -104,6 +104,9 @@ elif args[0] == "exec":
             child.wait()
         message = "verified " + prompt
         if "VERIFY_M2" in prompt:
+            if "DLL_INIT_FAILURE" in prompt:
+                emit({"type":"item.completed","item":{"type":"command_execution",
+                      "exit_code":-1073741502,"aggregated_output":"","status":"failed"}})
             assert subprocess.run([os.environ["AUTODEV_BIN"],"agent","start","worker","--task","illegal",
                                    "--backend-defaults","--prompt","forbidden"]).returncode != 0
             for action in (["desktop","grant","--scope","ui"],["desktop","run","--","anything"],["serve","--desktop"]):

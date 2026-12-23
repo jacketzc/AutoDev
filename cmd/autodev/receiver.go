@@ -849,6 +849,53 @@ func preflightDevelopment(tree, old, base string) error {
 	return nil
 }
 
+// prepareWorker writes the binding before git worktree add. Under the Worker
+// tree lock, distinguish that failed first attempt from a lost worktree.
+func checkUnstartedWorker(dir string, s Session) error {
+	uncertain := errors.New("missing Worker worktree with prior or incomplete state; inspect before retrying")
+	var task Task
+	if err := readJSON(taskPath(dir, s.Delegation), &task); err != nil {
+		return err
+	}
+	if task.ID != s.Delegation || task.Repo != "" || len(task.Rounds) != 0 || len(task.RemedyGrants) != 0 {
+		return uncertain
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "tasks", task.ID+".base.json")); !errors.Is(err, os.ErrNotExist) {
+		return uncertain
+	}
+	notes, err := os.ReadDir(filepath.Join(dir, "notes"))
+	if err != nil || len(notes) != 0 {
+		return uncertain
+	}
+	runs, err := os.ReadDir(filepath.Join(dir, "runs"))
+	if err != nil {
+		return err
+	}
+	for _, entry := range runs {
+		run, err := loadRun(dir, entry.Name())
+		if err != nil || run.Role != "proxy" && run.Role != "verify" {
+			return uncertain
+		}
+	}
+	refs, err := git(integration(dir), "for-each-ref", "--format=%(refname)", "refs/heads/autodev/"+s.ID+"/"+task.ID, "refs/autodev/"+s.ID)
+	if err != nil {
+		return err
+	}
+	if refs != "" {
+		return uncertain
+	}
+	list, err := git(integration(dir), "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	for _, field := range strings.Split(list, "\x00") {
+		if strings.EqualFold(field, "worktree "+filepath.ToSlash(workerTree(dir, task.ID))) {
+			return uncertain
+		}
+	}
+	return nil
+}
+
 // Hold both tree locks through publication of the new run reservation.
 func advanceDevelopment(dir string, s Session, path string, item *receipt) (failure error) {
 	base := item.Base
@@ -866,12 +913,22 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 		return err
 	}
 	var steps []developmentSwitch
+	hasWorker := false
 	for _, tree := range trees {
 		guard, err := treeLock(tree)
 		if err != nil {
 			return err
 		}
 		defer guard.Close()
+		if tree != integration(dir) {
+			if _, err := os.Lstat(tree); runtime.GOOS == "windows" && errors.Is(err, os.ErrNotExist) {
+				if err := checkUnstartedWorker(dir, s); err != nil {
+					return err
+				}
+				continue
+			}
+			hasWorker = true
+		}
 		if err := verifyTree(s.Project, tree); err != nil {
 			return err
 		}
@@ -894,7 +951,7 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 		}
 		steps = append(steps, developmentSwitch{tree, branch, current, "autodev/" + s.ID + "/increment-" + newID()})
 	}
-	if len(trees) > 1 {
+	if hasWorker {
 		if err := readJSON(baseline, &previous); err != nil {
 			return err
 		}
@@ -935,7 +992,7 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 			return err
 		}
 	}
-	if len(trees) > 1 {
+	if hasWorker {
 		publishingBase = true
 		if err := writeJSON(baseline, base); err != nil {
 			return err

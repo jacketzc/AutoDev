@@ -652,9 +652,17 @@ def test_remote(binary):
                 assert failed["Status"]=="failed" and "source changed" in failed["Issue"],failed
                 remote("confirm",task,local,ok=False)
                 assert count()==before+2
+                if windows:
+                    remote("reply",task,"dll","VERIFY_M2 DLL_INIT_FAILURE","--mode","verify")
+                    blocked = wait_for("remote:"+task)[0]["Last"]
+                    assert blocked["Status"]=="finished" and blocked["Message"].startswith("DONE"),blocked
+                    assert blocked["Outcome"]=="blocked" and "0xC0000142" in blocked["Issue"],blocked
+                    remote("confirm",task,local,ok=False)
                 remote("reply",task,"inspect","VERIFY_M2","--mode","verify")
                 inspected = wait_for("remote:"+task)[0]["Last"]
                 assert inspected["Outcome"]=="done" and candidate in inspected["Message"]
+                if windows:
+                    assert inspected["Thread"]==blocked["Thread"] and inspected["Run"]!=blocked["Run"],inspected
                 denied=remote("desktop",task,"ui","ended")
                 assert denied["Conclusion"]=="PENDING" and "grant" in denied["Reason"],denied
                 assert (other/"actions").read_text().splitlines()[-1]=="desktop"
