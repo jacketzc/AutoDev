@@ -29,3 +29,11 @@ func TestOfficialCodex(t *testing.T) {
 		t.Fatal("app-server thread", err)
 	}
 }
+
+func TestReceiverShortRequest(t *testing.T) {
+	testReceiverLifetime(t, true, func(cmd *exec.Cmd) {
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

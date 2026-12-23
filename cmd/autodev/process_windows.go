@@ -135,7 +135,7 @@ func (p process) wake() error       { return nil } // Runner polls stop.json eve
 func notifyRunner(c chan os.Signal) { signal.Notify(c, os.Interrupt) }
 func checkRunner(process) error     { return nil }
 
-func startLeased(cmd *exec.Cmd, files []*os.File, runner bool, extra ...windows.Handle) error {
+func startLeased(cmd *exec.Cmd, files []*os.File, mode leaseMode, extra ...windows.Handle) error {
 	attr := &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 	var handles []string
 	for _, f := range files {
@@ -150,12 +150,22 @@ func startLeased(cmd *exec.Cmd, files []*os.File, runner bool, extra ...windows.
 		attr.AdditionalInheritedHandles = append(attr.AdditionalInheritedHandles, syscall.Handle(duplicate))
 		handles = append(handles, strconv.FormatUint(uint64(duplicate), 10))
 	}
-	if runner {
+	if mode != leaseOnly {
 		attr.CreationFlags |= windows.DETACHED_PROCESS
 		cmd.Args[len(cmd.Args)-1] = strings.Join(handles, ",")
 	}
+	// DETACHED_PROCESS only detaches the console. The receiver's SSH
+	// job can close as soon as submit/reply returns. Never retry attached
+	// or apply breakaway to local launches or the _drain lease guard.
+	if mode == receiverRunner {
+		attr.CreationFlags |= windows.CREATE_BREAKAWAY_FROM_JOB
+	}
 	cmd.SysProcAttr = attr
-	return cmd.Start()
+	err := cmd.Start()
+	if mode == receiverRunner && errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return errors.New("Windows denied receiver Runner startup with CREATE_BREAKAWAY_FROM_JOB (access denied); check SSH job policy")
+	}
+	return err
 }
 
 func runnerFiles(arg string) ([]*os.File, error) {
@@ -266,7 +276,7 @@ func holdLeases(job windows.Handle, files []*os.File) error {
 	}
 	defer windows.CloseHandle(parent)
 	guard := exec.Command(bin, "_drain", "")
-	if err := startLeased(guard, files, true, parent, job); err != nil {
+	if err := startLeased(guard, files, detachedProcess, parent, job); err != nil {
 		return err
 	}
 	return guard.Process.Release()
