@@ -7,7 +7,29 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+// Model one OpenSSH request inside the CI worker's longer-lived job.
+// Only ssh.exe owns this non-inheritable handle. Let process exit close it
+// so a Runner that wrongly stays in the request job dies with the request.
+func enterSSHJob() {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		panic(err)
+	}
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		panic(err)
+	}
+	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
+		panic(err)
+	}
+}
 
 func main() {
 	script := os.Getenv("AUTODEV_TEST_SCRIPT")
@@ -20,6 +42,7 @@ func main() {
 				os.Exit(255)
 			}
 		}
+		enterSSHJob()
 		script = filepath.Join(filepath.Dir(script), "fake-ssh.py")
 	}
 	cmd := exec.Command(os.Getenv("AUTODEV_TEST_PYTHON"), append([]string{script}, os.Args[1:]...)...)
