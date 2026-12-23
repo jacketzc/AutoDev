@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,6 +30,9 @@ func (d *delegation) record(r remoteResponse) {
 	if d.Last.Run != "" && r.Run != d.Last.Run && (d.Last.Status == "finished" || d.Last.Status == "failed" || d.Last.Status == "stopped") {
 		previous := d.Last
 		d.LastResult = &previous
+	}
+	if d.Last.Run != r.Run {
+		d.Desktop, d.DesktopResults = nil, nil
 	}
 	d.Last = r
 }
@@ -153,6 +158,88 @@ type candidateReport struct {
 	Checks                        []checkLine
 }
 
+// Match the live Run against its full snapshot. Earlier named checks are
+// independently verifiable from their confirmation and the local Run.
+func (d delegation) confirmedChecks(dir, commit, tree string, local map[string]bool) (string, []checkLine) {
+	if len(local) == 0 || !identifier.MatchString(d.Last.Session) || d.Last.Intent == "cancel" || d.Last.Intent == "abandon" {
+		return "", nil
+	}
+	root, err := openUsageRoot(dir)
+	if err != nil {
+		return "", nil
+	}
+	defer root.Close()
+	files, err := openUsagePath(root, filepath.Join("delegations", d.Task.ID), true)
+	if err != nil {
+		return "", nil
+	}
+	defer files.Close()
+	names, err := files.Readdirnames(-1)
+	if err != nil {
+		return "", nil
+	}
+	slices.Sort(names)
+	seen := map[string]bool{}
+	var current string
+	var previous []checkLine
+	for _, name := range names {
+		if !strings.HasPrefix(name, "verified-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		var proof verificationProof
+		if readUsageJSON(files, name, &proof) != nil || proof.Host != d.Host || proof.Commit != commit || proof.Tree != tree ||
+			!local[proof.Local] || proof.LocalExit == nil || *proof.LocalExit != 0 {
+			continue
+		}
+		r := proof.Remote
+		if name != "verified-"+proof.Local+"-"+r.Run+".json" || seen[r.Run] || !r.confirms(d.Task) ||
+			r.Version != remoteProtocol || r.Session != d.Last.Session || r.Head != commit || r.Tree != tree {
+			continue
+		}
+		path := "delegations/" + d.Task.ID + "/" + name
+		if r.Run == d.Last.Run {
+			if !sameExecution(r, d.Last) {
+				continue
+			}
+			current = path
+		} else if r.Check != "" {
+			previous = append(previous, checkLine{Host: d.Host, Platform: r.Platform, Check: r.Check, Commit: commit, Tree: tree, Evidence: path, Conclusion: "PASS"})
+		}
+		seen[r.Run] = true
+	}
+	return current, previous
+}
+
+func (d delegation) desktopChecks(commit, tree string, reconciled bool) []checkLine {
+	r := d.Last
+	results := maps.Clone(d.DesktopResults)
+	if results == nil {
+		results = map[string]desktopEvidence{}
+	}
+	if e := d.Desktop; e != nil {
+		if _, ok := results[e.Run]; !ok || e.terminal() {
+			results[e.Run] = *e
+		}
+	}
+	candidate := reconciled && r.Mode == "verify" && r.Check == "" && identifier.MatchString(r.Run) &&
+		identifier.MatchString(r.Session) && r.ID == d.Task.ID && r.Key == d.Task.Key && r.Base == commit && r.Head == commit && r.Tree == tree
+	// A finished FAILED or BLOCKED turn can corroborate a failed check,
+	// but only a completed turn may support a pass.
+	failed := r.Status == "finished" && (r.Outcome == "failed" || r.Outcome == "blocked") &&
+		!r.Stopped && !r.Dirty && !r.BeforeLaunch && r.Intent == "" && r.Error == "" && r.Issue == ""
+	var lines []checkLine
+	for _, run := range slices.Sorted(maps.Keys(results)) {
+		e := results[run]
+		line := checkLine{Host: d.Host, Platform: r.Platform, Check: "desktop " + e.Scope, Evidence: d.Task.ID + "/" + r.Session + "/runs/" + e.Run, Commit: e.Commit, Tree: e.Tree, Conclusion: e.Conclusion, Reason: e.Reason}
+		matched := candidate && e.terminal() && e.Run == run && e.Proxy == r.Run && e.Commit == commit && e.Tree == tree
+		if line.Conclusion != "PENDING" && !(matched && (r.completed() || failed && e.Conclusion == "FAIL")) {
+			line.Conclusion, line.Reason = "PENDING", "desktop evidence not reconciled for current candidate"
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 func sessionReport(dir string, s Session, states []RunStatus, commit string) candidateReport {
 	report := candidateReport{Commit: commit, HumanAcceptance: "unrecorded", Nodes: map[string]nodeLine{}}
 	tree := integration(dir)
@@ -212,8 +299,17 @@ func sessionReport(dir string, s Session, states []RunStatus, commit string) can
 		if c.Check == "" {
 			c.Check = r.Mode + " Proxy"
 		}
+		online := d.Connection == "online" && d.Pending == nil && d.Issue == ""
+		var proof string
+		var previous []checkLine
+		if online && valid {
+			proof, previous = d.confirmedChecks(dir, commit, report.Tree, local)
+		}
+		desktop := d.desktopChecks(commit, report.Tree, online && valid)
+		e := d.Desktop
+		desktopPassed := e != nil && e.terminal() && e.Conclusion == "PASS" && e.Proxy == r.Run && e.Commit == commit && e.Tree == report.Tree
 		switch {
-		case d.Connection != "online" || d.Pending != nil || d.Issue != "":
+		case !online:
 			c.Reason = "awaiting reconciliation"
 		case !valid || r.Head != commit || r.Tree != report.Tree:
 			c.Reason = "missing or different candidate"
@@ -221,34 +317,17 @@ func sessionReport(dir string, s Session, states []RunStatus, commit string) can
 			c.Conclusion, c.Reason = "FAIL", r.Issue
 		case n.Gap != "":
 			c.Reason = n.Gap
-		case r.Mode == "verify" && r.Check == "" && r.completed() && (d.Desktop == nil || d.Desktop.Proxy != r.Run || d.Desktop.Conclusion != "PASS"):
+		case r.Mode == "verify" && r.Check == "" && r.completed() && !desktopPassed:
 			c.Reason = "Proxy reported completion; inspect its check evidence in Last.Message"
-		case r.Mode == "verify" && r.completed():
-			for run := range local {
-				proof := "verified-" + run + "-" + r.Run + ".json"
-				var saved struct {
-					Commit, Tree, Host string
-					Local              string `json:"local_run"`
-					Remote             remoteResponse
-				}
-				if readJSON(filepath.Join(dir, "delegations", id, proof), &saved) == nil && saved.Commit == commit && saved.Tree == report.Tree && saved.Host == d.Host && saved.Local == run && sameExecution(saved.Remote, r) {
-					c.Evidence = "delegations/" + id + "/" + proof
-					c.Conclusion, c.Reason = "PASS", ""
-					if r.Intent == "pause" {
-						c.Conclusion, c.Reason = "REUSED", "confirmed run at "+r.Head+"; pause preserved execution and exact commit/tree"
-					}
-					break
-				}
+		case proof != "":
+			c.Evidence, c.Conclusion, c.Reason = proof, "PASS", ""
+			if r.Intent == "pause" {
+				c.Conclusion, c.Reason = "REUSED", "confirmed run at "+r.Head+"; pause preserved execution and exact commit/tree"
 			}
 		}
 		report.Checks = append(report.Checks, c)
-		if e := d.Desktop; e != nil {
-			line := checkLine{Host: d.Host, Platform: r.Platform, Check: "desktop " + e.Scope, Evidence: id + "/" + r.Session + "/runs/" + e.Run, Commit: e.Commit, Tree: e.Tree, Conclusion: e.Conclusion, Reason: e.Reason}
-			if line.Conclusion != "PENDING" && (!valid || e.Commit != commit || e.Tree != report.Tree || e.Proxy != r.Run || d.Connection != "online" || d.Pending != nil || d.Issue != "" || !r.completed()) {
-				line.Conclusion, line.Reason = "PENDING", "desktop evidence not reconciled for current candidate"
-			}
-			report.Checks = append(report.Checks, line)
-		}
+		report.Checks = append(report.Checks, previous...)
+		report.Checks = append(report.Checks, desktop...)
 	}
 	return report
 }

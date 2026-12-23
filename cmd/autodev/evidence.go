@@ -269,9 +269,24 @@ func localCheck(dir string, s Session, args []string) error {
 	return emit(map[string]string{"id": r.ID, "commit": base, "logs": runDir(dir, r.ID)})
 }
 
+type verificationProof struct {
+	Commit    string         `json:"commit"`
+	Tree      string         `json:"tree"`
+	Local     string         `json:"local_run"`
+	LocalExit *int           `json:"local_exit"`
+	Remote    remoteResponse `json:"remote"`
+	Host      string         `json:"host"`
+}
+
+func (r remoteResponse) confirms(task remoteRequest) bool {
+	return identifier.MatchString(r.Run) && identifier.MatchString(r.Session) && r.Mode == "verify" &&
+		r.Base == r.Head && r.ID == task.ID && r.Key == task.Key && r.completed() &&
+		(r.Check == "" || identifier.MatchString(r.Check) && r.Exit != nil && *r.Exit == 0)
+}
+
 func confirm(dir string, s Session, d delegation, id string) error {
 	r := d.Last
-	if !identifier.MatchString(r.Run) || !identifier.MatchString(r.Session) || d.Pending != nil || r.Mode != "verify" || r.Base != r.Head || r.ID != d.Task.ID || r.Key != d.Task.Key || !r.completed() || r.Check != "" && (r.Exit == nil || *r.Exit != 0) {
+	if d.Pending != nil || !r.confirms(d.Task) {
 		return errors.New("remote verification incomplete")
 	}
 	if name, err := remoteRepo(s.Project.Path); err != nil || name != d.Task.Repo {
@@ -301,7 +316,7 @@ func confirm(dir string, s Session, d delegation, id string) error {
 	if err := fixedOutcome(local, st, &outcome); err != nil || outcome.Outcome != "done" {
 		return errors.New("local verification incomplete or candidate changed")
 	}
-	proof := map[string]any{"commit": r.Head, "tree": tree, "local_run": id, "local_exit": outcome.Exit, "remote": r, "host": d.Host}
+	proof := verificationProof{Commit: r.Head, Tree: tree, Local: id, LocalExit: outcome.Exit, Remote: r, Host: d.Host}
 	if err := writeJSON(filepath.Join(dir, "delegations", d.Task.ID, "verified-"+id+"-"+r.Run+".json"), proof); err != nil {
 		return err
 	}

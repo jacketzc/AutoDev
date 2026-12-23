@@ -341,11 +341,14 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 	if q.Action != "stop" {
 		name, err := remoteRepo(s.Project.Path)
 		if err != nil || name != item.Task.Repo {
+			if q.Action == "desktop" {
+				return errors.Join(errors.New("receiver repository identity changed"), revokeDesktop(dir, item.Run))
+			}
 			return errors.New("receiver repository identity changed")
 		}
 	}
 	if q.Action == "desktop" {
-		return forwardDesktop(dir, s, item, q, r)
+		return policy.forwardDesktop(dir, s, item, q, r)
 	}
 	r.Platform = runtime.GOOS + "/" + runtime.GOARCH
 	if err := remoteSnapshot(dir, s, item, r); err != nil {

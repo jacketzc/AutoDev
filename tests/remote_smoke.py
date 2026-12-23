@@ -500,6 +500,7 @@ def test_remote(binary):
                 policy.write_text(json.dumps({"Enabled":True,"Roots":[str(other/"repos")],
                     "Checks":{"example.invalid/org/repo":{
                         "test":[sys.executable,"check.py"],
+                        "syntax":[sys.executable,"-c","compile(open('check.py').read(),'check.py','exec')"],
                         "bad":[sys.executable,"-c","open('check.py','a').write('# corrupt')"]}}}))
                 change(".gitignore","build/\n")
                 start = change("check.py", "from pathlib import Path\n"
@@ -574,6 +575,26 @@ def test_remote(binary):
                 assert snapshot["observed"]["total_tokens"] is None and snapshot["coverage"]=="unknown"
                 assert invoke("status","--refresh",session)["report"]["Nodes"][task]["Connection"]=="online"
                 assert invoke("usage",session,"--json")["nodes"][peer]==snapshot
+                # A second confirmation must not hide the first, even across resume.
+                remote("reply",task,"syntax1","check syntax","--mode","verify","--base",candidate,"--check","syntax")
+                assert wait_for("remote:"+task)[0]["Last"]["Outcome"]=="done"
+                second=remote("confirm",task,local)
+                assert remote("confirm",task,local)==second
+                invoke("resume",session)
+                invoke("status","--refresh",session)
+                def confirmed_checks():
+                    report=invoke("status",session)["report"]
+                    return [(line["Check"],line["Evidence"]) for line in report["Checks"]
+                            if line["Host"]==peer and line["Conclusion"]=="PASS"]
+                expected=[(p["remote"]["Check"],"delegations/"+task+"/verified-"+local+"-"+p["remote"]["Run"]+".json")
+                          for p in (proof,second)]
+                assert sorted(confirmed_checks())==sorted(expected),confirmed_checks()
+                first_file=sessions/session/expected[0][1]
+                original=first_file.read_bytes()
+                first_file.write_text(json.dumps(dict(proof,local_exit=1)))
+                assert confirmed_checks()==expected[1:]
+                first_file.write_bytes(original)
+                assert count()==before+2
                 print("M2 verified",json.dumps(proof),flush=True)
                 (other/"slow").touch()
                 then = time.monotonic()
@@ -612,6 +633,7 @@ def test_remote(binary):
                 assert remote("collect",task)["Base"]==candidate
                 candidate = invoke("git","integrate","--remote",task)["integrated"]
                 assert (tree/"platform.txt").read_text().strip()=="repair"
+                assert not confirmed_checks(), "previous candidate counted as current"
                 task = "conflict"
                 remote("submit",peer,task,candidate,"TOOLS","--mode","develop")
                 prior = change("conflict.txt","concurrent\n")

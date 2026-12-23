@@ -162,10 +162,11 @@ func remoteCommand(a []string) error {
 type delegation struct {
 	LastResult       *remoteResponse `json:",omitempty"`
 	Host, Connection string
-	Issue            string           `json:",omitempty"`
-	Usage            *nodeUsage       `json:",omitempty"`
-	Desktop          *desktopEvidence `json:",omitempty"`
-	DevelopBase      string           `json:",omitempty"`
+	Issue            string                     `json:",omitempty"`
+	Usage            *nodeUsage                 `json:",omitempty"`
+	Desktop          *desktopEvidence           `json:",omitempty"`
+	DesktopResults   map[string]desktopEvidence `json:",omitempty"`
+	DevelopBase      string                     `json:",omitempty"`
 	Task             remoteRequest
 	Pending          *remoteRequest
 	Last             remoteResponse

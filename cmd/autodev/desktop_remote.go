@@ -41,6 +41,26 @@ func recent(t time.Time, limit time.Duration) bool {
 
 func (q desktopRequest) runID() string { return "ui-" + hashKey(q.Proxy+"\n"+q.Request) }
 
+func (e desktopEvidence) terminal() bool {
+	return identifier.MatchString(e.Run) && strings.HasPrefix(e.Run, "ui-") && identifier.MatchString(e.Scope) && e.Exit != nil &&
+		(e.Conclusion == "PASS" && *e.Exit == 0 || e.Conclusion == "FAIL" && *e.Exit > 0)
+}
+
+// Keep only terminal Runs for this Proxy, including the previous single-result
+// format. A later denial must not erase a check that actually ran.
+func (d *delegation) recordDesktop(e desktopEvidence) {
+	if old := d.Desktop; old != nil && old.Proxy == d.Last.Run && old.terminal() {
+		if d.DesktopResults == nil {
+			d.DesktopResults = make(map[string]desktopEvidence)
+		}
+		d.DesktopResults[old.Run] = *old
+	}
+	if e.terminal() {
+		delete(d.DesktopResults, e.Run)
+	}
+	d.Desktop = &e
+}
+
 func controlDesktop(dir string, s Session, args []string) error {
 	if len(args) != 3 || !identifier.MatchString(args[1]) || !identifier.MatchString(args[2]) {
 		return errors.New("expected remote desktop ID SCOPE REQUEST_ID")
@@ -92,7 +112,7 @@ func controlDesktop(dir string, s Session, args []string) error {
 		return err
 	}
 	if current.Task.Key == d.Task.Key && current.Last.Run == last.Run {
-		current.Desktop = &e
+		current.recordDesktop(e)
 		if offline {
 			current.Connection = "offline"
 		}
@@ -105,7 +125,7 @@ func controlDesktop(dir string, s Session, args []string) error {
 
 // The fixed SSH entry may leave one short-lived request for the logged-in
 // process. It cannot create a grant, start a Runner, or renew an expired call.
-func forwardDesktop(dir string, s Session, item receipt, q remoteRequest, r *remoteResponse) error {
+func (p receiverPolicy) forwardDesktop(dir string, s Session, item receipt, q remoteRequest, r *remoteResponse) error {
 	a := *q.Desktop
 	if !identifier.MatchString(a.Scope) || !identifier.MatchString(a.Request) || !identifier.MatchString(a.Client) || !fullCommit.MatchString(a.Commit) {
 		return errors.New("invalid desktop request")
@@ -115,6 +135,10 @@ func forwardDesktop(dir string, s Session, item receipt, q remoteRequest, r *rem
 	r.Desktop = e
 	if a.Session != s.ID || a.Proxy != item.Run || item.Mode != "verify" || item.Check != "" || item.Base != a.Commit || s.Intent != "" {
 		return nil
+	}
+	if !p.permitsDesktop(item.Task.Repo, s.Project) {
+		e.Reason = "desktop project no longer authorized"
+		return revokeDesktop(dir, item.Run)
 	}
 	return withState(dir, func() error {
 		status := "starting"
@@ -134,12 +158,12 @@ func forwardDesktop(dir string, s Session, item receipt, q remoteRequest, r *rem
 				result := state.Result
 				if result != nil && !result.Stopped && result.Exit >= 0 {
 					e.Exit = &result.Exit
-					if result.Exit != 0 {
-						e.Conclusion, e.Reason = "FAIL", "desktop check failed"
-					} else if result.Error == "" && result.Issue == "" && result.Head == run.Base && !result.Dirty && verifyRunTree(dir, s, run) == nil && verifySource(run.Tree, run.Base) == nil && e.Tree != "" {
-						e.Conclusion, e.Reason = "PASS", ""
-					} else {
+					if result.BeforeLaunch || result.Issue != "" || result.Head != run.Base || result.Dirty || verifyRunTree(dir, s, run) != nil || verifySource(run.Tree, run.Base) != nil || e.Tree == "" {
 						e.Reason = "candidate changed or incomplete evidence"
+					} else if result.Exit != 0 {
+						e.Conclusion, e.Reason = "FAIL", "desktop check failed"
+					} else if result.Error == "" {
+						e.Conclusion, e.Reason = "PASS", ""
 					}
 				}
 				r.Status = "finished"
@@ -236,10 +260,30 @@ func waitDesktop(s Session, scope string) error {
 
 func receiptPath(id string) string { return filepath.Join(dataRoot(), "received", hashKey(id)) }
 
-func desktopPolicy(s Session, repo, scope string) (string, []string, error) {
-	var p receiverPolicy
-	if readJSON(filepath.Join(configRoot(), "receiver.json"), &p) != nil || !p.Enabled {
-		return "", nil, errors.New("receiver policy disabled")
+// The grant and launch already resolved a unique checkout. Check membership
+// without enumerating every repository on each SSH pulse or service tick.
+func (p receiverPolicy) permitsDesktop(repo string, project Project) bool {
+	path, err := canonical(project.Path)
+	if err != nil || path != project.Path || project.Common != filepath.Join(path, ".git") || checkDirectory(project.Common) != nil {
+		return false
+	}
+	if mapped, ok := p.Projects[repo]; ok {
+		return filepath.IsAbs(mapped) && filepath.Clean(mapped) == path
+	}
+	allowed := false
+	for _, root := range p.Roots {
+		resolved, err := canonical(root)
+		if !filepath.IsAbs(root) || err != nil {
+			return false
+		}
+		allowed = allowed || resolved == filepath.Dir(path)
+	}
+	return allowed
+}
+
+func (p *receiverPolicy) desktopPolicy(s Session, repo, scope string) (string, []string, error) {
+	if readJSON(filepath.Join(configRoot(), "receiver.json"), p) != nil || !p.Enabled || !p.permitsDesktop(repo, s.Project) {
+		return "", nil, errors.New("receiver disabled or project no longer authorized")
 	}
 	args := p.DesktopChecks[repo][scope]
 	if len(args) == 0 || !filepath.IsAbs(args[0]) {
@@ -257,11 +301,12 @@ func desktopPolicy(s Session, repo, scope string) (string, []string, error) {
 }
 
 type desktopService struct {
-	dir   string
-	s     Session
-	proxy Run
-	grant desktopGrant
-	probe func() bool
+	dir    string
+	s      Session
+	proxy  Run
+	grant  desktopGrant
+	policy receiverPolicy
+	probe  func() bool
 }
 
 func (v *desktopService) authorize(a []string) error {
@@ -287,17 +332,14 @@ func (v *desktopService) authorize(a []string) error {
 	if err != nil || s.Agent != codexAgent || s.Delegation != a[0] || s.Intent != "" || s.DelegationMode != "verify" {
 		return errors.New("inactive delegation")
 	}
-	mode, args, err := desktopPolicy(s, item.Task.Repo, a[3])
+	var policy receiverPolicy
+	mode, args, err := policy.desktopPolicy(s, item.Task.Repo, a[3])
 	if err != nil {
 		return err
 	}
 	proxy, err := loadRun(dir, item.Run)
 	if err != nil || proxy.Role != "proxy" || proxy.Mode != "verify" || proxy.Base != item.Base || verifyRunTree(dir, s, proxy) != nil || verifySource(proxy.Tree, item.Base) != nil {
 		return errors.New("unverified Proxy worktree")
-	}
-	var policy receiverPolicy
-	if readJSON(filepath.Join(configRoot(), "receiver.json"), &policy) != nil {
-		return errors.New("invalid policy")
 	}
 	project, err := policy.resolve(item.Task.Repo, item.Base)
 	if err != nil || project.Common != s.Project.Common {
@@ -321,7 +363,7 @@ func (v *desktopService) authorize(a []string) error {
 	if err := withState(dir, func() error { return writeJSON(filepath.Join(dir, "desktop.json"), grant) }); err != nil {
 		return err
 	}
-	v.dir, v.s, v.proxy, v.grant = dir, s, proxy, grant
+	v.dir, v.s, v.proxy, v.grant, v.policy = dir, s, proxy, grant, policy
 	fmt.Fprintf(os.Stderr, "Authorized %s %s on %s at %s (%s)\n", mode, a[3], a[0], item.Base, tree)
 	return nil
 }
@@ -416,19 +458,26 @@ func (v *desktopService) tick() error {
 	if !v.probe() {
 		return errors.New("desktop locked or unavailable")
 	}
-	mode, args, err := desktopPolicy(v.s, item.Task.Repo, g.Scope)
+	var policy receiverPolicy
+	repo := item.Task.Repo
+	mode, args, err := policy.desktopPolicy(v.s, repo, g.Scope)
 	if err != nil || mode != g.Mode || !slices.Equal(args, b.Command) {
 		return errors.New("desktop policy changed")
 	}
-	if err := writeJSON(filepath.Join(dir, "desktop-health.json"), desktopHealth{b.Ticket, time.Now()}); err != nil {
-		return err
+	// A changed discovery policy may have introduced an ambiguous checkout.
+	if policy.Projects[repo] != v.policy.Projects[repo] || !slices.Equal(policy.Roots, v.policy.Roots) {
+		project, err := policy.resolve(repo, b.Commit)
+		if err != nil || project.Common != v.s.Project.Common {
+			return errors.New("repository no longer authorized")
+		}
+		v.policy = policy
 	}
 	if run, err := loadRun(dir, c.Run); err == nil {
 		status, err := runStatus(dir, run)
 		if err != nil || status.Status == "interrupted" {
 			return errors.New("desktop Runner interrupted")
 		}
-		return nil
+		return v.publishHealth()
 	}
 	return withState(dir, func() error {
 		var current desktopCall
@@ -446,6 +495,10 @@ func (v *desktopService) tick() error {
 type desktopHealth struct {
 	Ticket string
 	At     time.Time
+}
+
+func (v *desktopService) publishHealth() error {
+	return writeJSON(filepath.Join(v.dir, "desktop-health.json"), desktopHealth{v.grant.Managed.Ticket, time.Now()})
 }
 
 func (v *desktopService) start(call desktopCall) error {
@@ -498,6 +551,11 @@ func (v *desktopService) start(call desktopCall) error {
 		if err := writeJSON(filepath.Join(dir, "desktop.json"), grant); err != nil {
 			return err
 		}
+	}
+	// Synchronous Git and desktop checks can outlast a health interval.
+	// Publish only after rechecking the request and immediately before launch.
+	if err := v.publishHealth(); err != nil {
+		return err
 	}
 	return launch(dir, r, roleEnv("desktop", dir, bin), guard, tree)
 }

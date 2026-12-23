@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +28,11 @@ func TestDesktopChild(t *testing.T) {
 		if !strings.HasPrefix(filepath.Base(cwd), "verify-") {
 			t.Fatal("wrong candidate", cwd)
 		}
-		if err := os.WriteFile(filepath.Join(filepath.Dir(cwd), "started"), []byte(cwd), 0600); err != nil {
+		if err := atomicFile(filepath.Join(filepath.Dir(cwd), "started"), []byte(cwd)); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(cwd), "fail")); err == nil {
+			os.Exit(1)
 		}
 		if _, err := os.Stat(filepath.Join(filepath.Dir(cwd), "hold")); err != nil {
 			return
@@ -47,16 +52,6 @@ func TestManagedDesktop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wait := func(fn func() bool) {
-		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for !fn() {
-			if time.Now().After(deadline) {
-				t.Fatal("timed out waiting for Runner")
-			}
-			time.Sleep(30 * time.Millisecond)
-		}
-	}
 	repo := t.TempDir()
 	dshTestGit(t, repo, "init", "-b", "main")
 	commit := func(msg string) string {
@@ -67,6 +62,9 @@ func TestManagedDesktop(t *testing.T) {
 	candidate := commit("candidate")
 	const name = "example.invalid/org/test"
 	dshTestGit(t, repo, "remote", "add", "origin", "https://"+name+".git")
+	other := t.TempDir()
+	dshTestGit(t, other, "clone", "--quiet", repo, ".")
+	dshTestGit(t, other, "remote", "set-url", "origin", "https://"+name+".git")
 	project, err := projectAt(repo)
 	must(err)
 	project.Base = original
@@ -89,8 +87,38 @@ func TestManagedDesktop(t *testing.T) {
 	must(launch(dir, proxy, roleEnv("proxy", dir, bin), lease))
 	lease.Close()
 	defer func() { stopRun(dir, proxy, "end test"); awaitStop(dir, proxy) }()
-	exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
-	wait(func() bool { return exists(filepath.Join(runDir(dir, item.Run), "child.json")) })
+	waitMarker := func(run Run, marker string, renew func() error) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		next := time.Now().Add(350 * time.Millisecond)
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				return
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			st, err := runStatus(dir, run)
+			if err == nil && active(st) && renew != nil && time.Now().After(next) {
+				err = renew()
+				next = time.Now().Add(350 * time.Millisecond)
+			}
+			if err != nil || !active(st) || time.Now().After(deadline) {
+				// The child can publish and exit between Stat and runStatus.
+				if _, e := os.Stat(marker); e == nil {
+					return
+				}
+				var call desktopCall
+				var health desktopHealth
+				ce := readJSON(filepath.Join(dir, "desktop-call.json"), &call)
+				he := readJSON(filepath.Join(dir, "desktop-health.json"), &health)
+				t.Fatalf("missing %s for %s %s: status=%s err=%v issue=%q result=%+v request age=%v (%v) health age=%v (%v) runner.stderr=%q stderr=%q",
+					filepath.Base(marker), run.Role, run.ID, st.Status, err, st.Issue, st.Result, time.Since(call.Last), ce, time.Since(health.At), he,
+					fixtureDiagnostic(runDir(dir, run.ID), "runner.stderr"), fixtureDiagnostic(runDir(dir, run.ID), "stderr"))
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+	waitMarker(proxy, filepath.Join(runDir(dir, item.Run), "child.json"), nil)
 	ready := true
 	v := desktopService{probe: func() bool { return ready }}
 	defer v.revoke()
@@ -130,13 +158,48 @@ func TestManagedDesktop(t *testing.T) {
 			t.Fatal(r.Desktop)
 		}
 		must(v.tick())
+		var health desktopHealth
+		must(readJSON(filepath.Join(dir, "desktop-health.json"), &health))
+		if !recent(health.At, 3*time.Second) || health.Ticket != v.grant.Managed.Ticket {
+			t.Errorf("stale health at launch, age=%v", time.Since(health.At))
+		}
 		run, err := loadRun(dir, a.runID())
 		must(err)
-		wait(func() bool { return exists(marker) })
+		// Mirror serveDesktop and controlDesktop only while awaiting startup.
+		// All renewals finish before a disconnect or revocation is simulated.
+		nextPulse := time.Now()
+		waitMarker(run, marker, func() error {
+			if err := v.tick(); err != nil {
+				return err
+			}
+			if time.Now().Before(nextPulse) {
+				return nil
+			}
+			nextPulse = time.Now().Add(time.Second)
+			a.Pulse = true
+			r := send()
+			a.Pulse = false
+			if r.Status != "running" && r.Status != "finished" {
+				return fmt.Errorf("unexpected heartbeat: %+v", r.Desktop)
+			}
+			return nil
+		})
 		must(os.Remove(marker))
 		return run
 	}
+	// Simulate an expired health sample during the final launch probe,
+	// without sleeping or changing the controller heartbeat.
+	probes := 0
+	v.probe = func() bool {
+		probes++
+		if probes == 2 {
+			stale := desktopHealth{v.grant.Managed.Ticket, time.Now().Add(-3 * time.Second)}
+			must(writeJSON(filepath.Join(dir, "desktop-health.json"), stale))
+		}
+		return ready
+	}
 	run := start()
+	v.probe = func() bool { return ready }
 	must(awaitStop(dir, run))
 	for i := 0; i < 2; i++ {
 		if r := send(); r.Desktop.Conclusion != "PASS" || r.Desktop.Run != run.ID {
@@ -144,7 +207,7 @@ func TestManagedDesktop(t *testing.T) {
 		}
 	}
 	a.Request = "second"
-	if send().Status != "pending" || exists(marker) {
+	if _, err := os.Stat(marker); send().Status != "pending" || !os.IsNotExist(err) {
 		t.Fatal("temporary grant reused")
 	}
 	must(v.revoke())
@@ -172,9 +235,17 @@ func TestManagedDesktop(t *testing.T) {
 			t.Fatal(r.Desktop)
 		}
 	}
+	a.Request = "failed"
+	must(os.WriteFile(filepath.Join(dir, "fail"), nil, 0600))
+	run = start()
+	must(awaitStop(dir, run))
+	if e := send().Desktop; e.Conclusion != "FAIL" || e.Run != run.ID || e.Exit == nil || *e.Exit != 1 {
+		t.Fatal("missing nonzero desktop exit", e)
+	}
+	must(os.Remove(filepath.Join(dir, "fail")))
 	must(v.revoke())
 	must(os.WriteFile(filepath.Join(dir, "hold"), nil, 0600))
-	for _, reason := range []string{"revoke", "disconnect", "lock", "proxy"} {
+	for _, reason := range []string{"revoke", "disconnect", "lock", "unmapped", "remapped", "proxy"} {
 		ready = true
 		must(v.authorize(grant))
 		a.Request = reason
@@ -194,6 +265,31 @@ func TestManagedDesktop(t *testing.T) {
 			must(writeJSON(path, c))
 			if send().Status != "pending" {
 				t.Fatal("revived expired call")
+			}
+		case "unmapped", "remapped":
+			changed := policy
+			changed.Projects = nil
+			if reason == "remapped" {
+				changed.Projects = map[string]string{name: other}
+			}
+			path := filepath.Join(configRoot(), "receiver.json")
+			must(writeJSON(path, changed))
+			if reason == "unmapped" {
+				if v.tick() == nil {
+					t.Fatal("healthy heartbeat kept unauthorized project running")
+				}
+				must(v.revoke())
+			} else {
+				a.Pulse = true
+				if r := send(); r.Status != "pending" {
+					t.Fatal("renewed after remapping", r.Status)
+				}
+				a.Pulse = false
+			}
+			must(writeJSON(path, policy))
+			a.Request = "after-" + reason
+			if send().Status != "pending" {
+				t.Fatal("restoring mapping revived authorization")
 			}
 		case "lock":
 			ready = false
@@ -257,4 +353,15 @@ func TestRemoteNodeUsage(t *testing.T) {
 			t.Fatal(result)
 		}
 	}
+}
+
+// Read only a short diagnostic from the synthetic child, never session logs.
+func fixtureDiagnostic(dir, name string) string {
+	f, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return "unavailable"
+	}
+	defer f.Close()
+	raw, _ := io.ReadAll(io.LimitReader(f, 256))
+	return strings.TrimSpace(string(raw))
 }
