@@ -170,9 +170,9 @@ func (m managed) drain(since time.Time) bool {
 	return len(live) == 0
 }
 
-func startLeased(cmd *exec.Cmd, files []*os.File, runner bool) error {
+func startLeased(cmd *exec.Cmd, files []*os.File, mode leaseMode) error {
 	cmd.ExtraFiles = files
-	if runner {
+	if mode != leaseOnly {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
 	return cmd.Start()

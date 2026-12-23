@@ -641,7 +641,7 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	cmd.Dir = tree
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = roleEnv("proxy", dir, bin)
-	if err := startLeased(cmd, []*os.File{lease}, false); err != nil {
+	if err := startLeased(cmd, []*os.File{lease}, leaseOnly); err != nil {
 		return err
 	}
 	control.Child, err = identity(cmd.Process.Pid)

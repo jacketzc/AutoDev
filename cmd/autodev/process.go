@@ -81,7 +81,19 @@ func acquireSlot(role, project string, effective, global int) (*os.File, error) 
 	return nil, errBusy
 }
 
+type leaseMode uint8
+
+const (
+	leaseOnly leaseMode = iota
+	detachedProcess
+	receiverRunner
+)
+
 func launch(dir string, r Run, env []string, guards ...*os.File) error {
+	return launchLeased(dir, r, env, detachedProcess, guards...)
+}
+
+func launchLeased(dir string, r Run, env []string, mode leaseMode, guards ...*os.File) error {
 	path := runDir(dir, r.ID)
 	if err := os.Mkdir(path, 0700); err != nil {
 		return err
@@ -127,7 +139,7 @@ func launch(dir string, r Run, env []string, guards ...*os.File) error {
 		}
 		cmd.Stdin = reader
 	}
-	if err := startLeased(cmd, files, true); err != nil {
+	if err := startLeased(cmd, files, mode); err != nil {
 		writeJSON(filepath.Join(path, "result.json"), Result{Exit: -1, Error: err.Error(), BeforeLaunch: r.WorkerInput, Finished: time.Now()})
 		return err
 	}

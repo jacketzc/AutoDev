@@ -564,7 +564,7 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 		if err := saveSession(dir, current); err != nil {
 			return err
 		}
-		return launch(dir, run, roleEnv(run.Role, dir, bin), lease)
+		return launchLeased(dir, run, roleEnv(run.Role, dir, bin), receiverRunner, lease)
 	})
 	if err != nil {
 		item.Issue = err.Error()
@@ -653,6 +653,12 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 	r.Tree, err = treeID(run.Tree, r.Head)
 	if err != nil {
 		return err
+	}
+	// A rejected launch can have a synthetic result (exit -1). Keep the
+	// receiver's startup diagnosis instead of reporting a failed check.
+	if item.Issue != "" && !r.Stopped && (state.Result == nil || state.Result.Exit == -1) {
+		r.Status, r.Issue = "interrupted", item.Issue
+		return nil
 	}
 	if run.Role == "verify" {
 		r.Thread = ""

@@ -77,7 +77,7 @@ func TestWindowsLease(t *testing.T) {
 	}
 	defer lease.Close()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLeaseChild$")
-	if err := startLeased(cmd, []*os.File{lease}, false); err != nil {
+	if err := startLeased(cmd, []*os.File{lease}, leaseOnly); err != nil {
 		t.Fatal(err)
 	}
 	defer cmd.Process.Kill()
@@ -380,7 +380,7 @@ func TestProxyGroupStop(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "ready")
 			child := exec.Command(os.Args[0], "-test.run=^TestProxyGroupStop$")
 			child.Env = append(os.Environ(), role+"="+mode, "AUTODEV_STOP_MARKER="+path)
-			if err := startLeased(child, nil, false); err != nil {
+			if err := startLeased(child, nil, leaseOnly); err != nil {
 				t.Fatal(err)
 			}
 			defer child.Process.Kill()
@@ -424,5 +424,45 @@ func TestProxyGroupStop(t *testing.T) {
 		if os.Getenv(role) == "ignore" {
 			time.Sleep(15 * time.Second)
 		}
+	}
+}
+
+func TestWindowsReceiverJob(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("breakaway=%t", allowed), func(t *testing.T) {
+			testReceiverLifetime(t, allowed, func(cmd *exec.Cmd) {
+				job, err := windows.CreateJobObject(nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer windows.CloseHandle(job)
+				var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+				limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+				if allowed {
+					limits.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+				}
+				if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+					uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+					t.Fatal(err)
+				}
+				// Assign the receiver at creation, before it can start a Runner.
+				// Close the SSH-like job on return without waiting for descendants.
+				m, err := createInJob(cmd, job)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer windows.CloseHandle(m.child)
+				if state, err := windows.WaitForSingleObject(m.child, 30000); err != nil || state != windows.WAIT_OBJECT_0 {
+					t.Fatalf("receiver wait: %d %v", state, err)
+				}
+				var code uint32
+				if err := windows.GetExitCodeProcess(m.child, &code); err != nil || code != 0 {
+					t.Fatalf("receiver exit: %d %v", code, err)
+				}
+				if err := <-m.input; err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
 	}
 }
