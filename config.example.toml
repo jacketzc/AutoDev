@@ -1,4 +1,4 @@
-# AutoDev V0.2.1.2 默认配置
+# AutoDev v0.4.0 默认配置
 # 首次交互式新建会话时，向导可保存到 ~/.config/autodev/config.toml。
 # 使用绝对 XDG_CONFIG_HOME 时，保存到 $XDG_CONFIG_HOME/autodev/config.toml。
 # 非交互调用无配置文件时，仍使用等效的内置默认值。
@@ -25,7 +25,9 @@ allow_visual_review = true
 # temporary: 默认临时授权；操作结束后释放。
 # session: 活动 Proxy 会话期间持续授权，可撤销；Proxy 退出即停止桌面自动化。
 # disabled: 禁止真实桌面自动化（不禁止项目允许的非干扰式验证）。
-# 所有模式均遵循目标项目明确的桌面验证要求。
+# 远程桌面验证还须配置用户级 receiver.json 中的 DesktopChecks，
+# 并在目标桌面的 autodev serve --desktop 终端中明确 grant。
+# 用户级 disabled 优先，项目不能将远程 temporary 提升为 session。
 desktop_control = "temporary"
 
 # 以下 agents 表只允许写在用户级 config.toml。

@@ -52,6 +52,8 @@ jobs:
             $log | Where-Object { $_ -match '--- FAIL:|_test.go:[0-9]+:|panic:' } | Select-Object -First 30 | ForEach-Object { Write-Host "::error::$_" }
             exit 1
           }
+      - name: Repeat managed desktop startup and revocation
+        run: go test -count=3 -run '^TestManagedDesktop$' ./cmd/autodev
       - name: Native CLI and simulated Codex workflow
         if: ${{ !cancelled() }}
         run: |

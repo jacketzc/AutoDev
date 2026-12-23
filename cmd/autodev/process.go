@@ -274,6 +274,15 @@ func runProcess(dir, id string, arg string) error {
 		if r.Role == "desktop" && !r.Owner.alive() {
 			return true
 		}
+		if r.Role == "desktop" && r.From != "" {
+			if err := checkManagedDesktop(dir, r); err != nil {
+				if !result.Stopped {
+					fmt.Fprintln(os.Stderr, err)
+				}
+				return true
+			}
+			return false
+		}
 		if r.Role == "desktop" {
 			c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
 			var auth desktopGrant
@@ -299,7 +308,7 @@ func runProcess(dir, id string, arg string) error {
 	if err := runManagedProcess(dir, path, s, r, "", p, files, control, stopping, &result); err != nil {
 		return fail(err)
 	}
-	if r.Role == "verify" {
+	if r.Role == "verify" || r.Role == "desktop" && r.From != "" {
 		if err := recordTreeState(r.Tree, &result); err != nil {
 			result.Issue = err.Error()
 		}
@@ -427,11 +436,27 @@ func runManagedProcess(dir, path string, s Session, r Run, suffix string, p proc
 		result.Stopped = true
 		return nil
 	}
+	if r.Role == "desktop" && r.From != "" {
+		if err := verifySource(r.Tree, r.Base); err != nil {
+			return err
+		}
+		if stopping() {
+			result.Stopped = true
+			return nil
+		}
+	}
 	finish, err := startManaged(cmd, files, p)
 	if err != nil {
 		return err
 	}
 	defer finish.close()
+	if r.Role == "proxy" && s.Delegation != "" && r.Mode == "verify" {
+		if child, e := identity(managedPID(cmd, finish)); e == nil {
+			if writeJSON(filepath.Join(path, "child.json"), child) == nil {
+				defer revokeDesktop(dir, r.ID)
+			}
+		}
+	}
 	if input == nil {
 		result.BeforeLaunch = false
 	}

@@ -20,7 +20,7 @@ const usage = `AutoDev v` + version + `
   autodev resume --recover [--all] [id]
                                    open a replacement thread using retained context
   autodev relocate ID PATH        reconnect a moved Git repository
-  autodev status [id]             list local sessions or inspect one
+  autodev status [--refresh] [id] list local sessions or inspect one
   autodev usage [SESSION_ID] [--json]
                                    report observed native token usage offline
   autodev stop [--cancel | --abandon] [id]
@@ -31,6 +31,7 @@ const usage = `AutoDev v` + version + `
   autodev session grant-remedy SESSION_ID --task NAME [--count N]
                                    grant extra repair attempts while the native Proxy is closed
   autodev remote add|list|check|remove [SSH_HOST]
+  autodev serve --desktop         receive approved functional checks on this desktop
   autodev tools                   describe Proxy commands
   autodev --version
 Use --approve-for-me as a prefix to use native Codex automatic approval review.
@@ -43,6 +44,7 @@ const toolHelp = `AutoDev Proxy tools (JSON, session inherited from environment)
   remote status ID | remote result ID | remote reply ID REPLY_ID TEXT [--base FULL_COMMIT] [--mode develop|verify] [--check NAME]
   remote collect ID | remote confirm ID LOCAL_VERIFY_RUN
   remote stop ID [pause|cancel|abandon]
+  remote desktop ID SCOPE REQUEST_ID   request a named check during active delegated Verify
   repo add PATH
   repo list
   agent models                     list Codex models and supported effort levels
@@ -116,6 +118,11 @@ func dispatch(args []string) error {
 			}
 			switch args[0] {
 			case "tools", "agent", "git", "status", "--version":
+			case "desktop":
+				if len(args) != 3 || args[1] != "wait" || s.DelegationMode != "verify" || os.Getenv("AUTODEV_ROLE") != "proxy" {
+					return errors.New("delegated desktop control forbidden")
+				}
+				return waitDesktop(s, args[2])
 			case "session":
 				if len(args) < 2 || args[1] != "round" {
 					return errors.New("session decisions belong to the controller")
@@ -172,6 +179,11 @@ func dispatch(args []string) error {
 		fmt.Println("autodev v" + version)
 	case "tools":
 		fmt.Println(toolHelp)
+	case "serve":
+		if len(args) != 2 || args[1] != "--desktop" {
+			return errors.New("expected serve --desktop")
+		}
+		return serveDesktop()
 	case "remote":
 		return remoteCommand(args[1:])
 	case "_receive":
@@ -205,9 +217,18 @@ func dispatch(args []string) error {
 		if len(args) == 1 {
 			return listSessions()
 		}
-		dir, s, err := chooseSession(args[1:])
+		refresh, rest := presence(args[1:], "--refresh")
+		dir, s, err := chooseSession(rest)
 		if err != nil {
 			return err
+		}
+		if refresh {
+			if s.Delegation != "" || os.Getenv("AUTODEV_ROLE") != "" && (os.Getenv("AUTODEV_ROLE") != "proxy" || s.ID != os.Getenv("AUTODEV_SESSION")) {
+				return errors.New("only a controller can refresh its session")
+			}
+			if err := reconcile(dir, s, ""); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
 		}
 		return inspect(dir, s)
 	case "usage":
@@ -242,6 +263,9 @@ func dispatch(args []string) error {
 		dir, s, err := chooseSession(rest)
 		if err != nil {
 			return err
+		}
+		if apply && (s.Delegation != "" || os.Getenv("AUTODEV_ROLE") != "" && (os.Getenv("AUTODEV_ROLE") != "proxy" || s.ID != os.Getenv("AUTODEV_SESSION"))) {
+			return errors.New("clean from the owning controller")
 		}
 		return clean(dir, s, apply || force, force)
 	case "repo", "agent", "git", "preview", "session", "desktop":
@@ -529,6 +553,9 @@ func proxy(dir string, s Session, recoverMode bool) error {
 	if err != nil {
 		return err
 	}
+	if err := reconcile(dir, s, ""); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	c, _, err := loadConfig(s.Project.Path, os.Getenv("AUTODEV_CONFIG_FILE"))
 	if err != nil {
 		return err
@@ -723,7 +750,7 @@ func inspect(dir string, s Session) error {
 			allowances[task.ID] = authorizedRemedies(task, used)
 		}
 	}
-	return emit(map[string]any{"remote_attention": remoteAttention(dir), "delegations": subdirs(filepath.Join(dir, "delegations")), "remedy_allowances": allowances, "session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
+	return emit(map[string]any{"report": sessionReport(dir, s, states, commit), "remote_attention": remoteAttention(dir), "delegations": subdirs(filepath.Join(dir, "delegations")), "remedy_allowances": allowances, "session": s, "proxy_status": proxyStatus(dir), "integration": integration(dir), "head": commit, "git_issue": issue, "executions": states, "notes": integrations(dir), "repositories": repositories(dir, s)})
 }
 
 func stopSession(dir string, s Session, intent string) error {
@@ -763,11 +790,7 @@ func stopSession(dir string, s Session, intent string) error {
 		}
 	}
 	if s.Delegation == "" {
-		for _, id := range subdirs(filepath.Join(dir, "delegations")) {
-			if _, err := os.Stat(filepath.Join(dir, "delegations", id, "state.json")); !errors.Is(err, os.ErrNotExist) {
-				issues = append(issues, controlRemote(dir, s, []string{"stop", id, intent}, false))
-			}
-		}
+		issues = append(issues, reconcile(dir, s, intent))
 	}
 	return errors.Join(issues...)
 }

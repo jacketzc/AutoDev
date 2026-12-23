@@ -415,6 +415,9 @@ func cleanWorkers(dir string, s Session, apply, force bool) error {
 		}
 		items = append(items, item)
 	}
+	if !force && s.Delegation == "" && s.Agent == codexAgent {
+		items = append(items, cleanDelegations(dir, s, apply)...)
+	}
 	return emit(items)
 }
 
@@ -656,10 +659,15 @@ func launchPreview(dir string, s Session, r Run, restart bool) error {
 }
 
 type desktopGrant struct {
+	Managed            *desktopBinding `json:",omitempty"`
+	Used               string          `json:",omitempty"`
 	Token, Mode, Scope string
 }
 
 func desktop(dir string, s Session, args []string) error {
+	if s.Delegation != "" {
+		return errors.New("delegated desktop control forbidden")
+	}
 	if len(args) < 1 {
 		return errors.New("see autodev tools")
 	}

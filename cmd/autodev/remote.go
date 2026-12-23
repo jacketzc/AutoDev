@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,22 +21,30 @@ var fullCommit = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 var repoName = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9_.-]+)+$`)
 
 type remoteRequest struct {
-	Mode, Check, Common                              string     `json:",omitempty"`
-	Size                                             int64      `json:",omitempty"`
-	Files                                            []material `json:",omitempty"`
-	PauseID                                          string     `json:",omitempty"`
+	CleanSession, CleanRun                           string          `json:",omitempty"`
+	QueryReply                                       string          `json:",omitempty"`
+	Desktop                                          *desktopRequest `json:",omitempty"`
+	Product                                          string          `json:",omitempty"`
+	Mode, Check, Common                              string          `json:",omitempty"`
+	Size                                             int64           `json:",omitempty"`
+	Files                                            []material      `json:",omitempty"`
+	PauseID                                          string          `json:",omitempty"`
 	Version                                          int
 	Action, ID, Key, Repo, Base, Text, Reply, Intent string
 }
 type remoteResponse struct {
-	Review                                                                     *reviewProof `json:",omitempty"`
-	Failures                                                                   []string     `json:",omitempty"`
-	Size                                                                       int64        `json:",omitempty"`
-	Mode, Outcome, Tree, Base, Check                                           string       `json:",omitempty"`
-	Exit                                                                       *int         `json:",omitempty"`
-	Stopped                                                                    bool         `json:",omitempty"`
-	PauseID                                                                    string       `json:",omitempty"`
-	BeforeLaunch                                                               bool         `json:",omitempty"`
+	Platform, ReplyDigest                                                      string           `json:",omitempty"`
+	Usage                                                                      *nodeUsage       `json:",omitempty"`
+	Desktop                                                                    *desktopEvidence `json:",omitempty"`
+	Cleanup                                                                    *cleanItem       `json:",omitempty"`
+	Review                                                                     *reviewProof     `json:",omitempty"`
+	Failures                                                                   []string         `json:",omitempty"`
+	Size                                                                       int64            `json:",omitempty"`
+	Mode, Outcome, Tree, Base, Check                                           string           `json:",omitempty"`
+	Exit                                                                       *int             `json:",omitempty"`
+	Stopped                                                                    bool             `json:",omitempty"`
+	PauseID                                                                    string           `json:",omitempty"`
+	BeforeLaunch                                                               bool             `json:",omitempty"`
 	Version                                                                    int
 	ID, Key, Session, Run, Thread, Status, Head, Message, Issue, Intent, Error string `json:",omitempty"`
 	Dirty                                                                      bool
@@ -144,12 +153,21 @@ func remoteCommand(a []string) error {
 	if s.Agent != codexAgent || s.Delegation != "" {
 		return errors.New("requires a local Codex controller")
 	}
-	return controlRemote(dir, s, a, true)
+	if a[0] == "desktop" {
+		return controlDesktop(dir, s, a[1:])
+	}
+	return controlRemote(context.Background(), dir, s, a, true)
 }
 
 type delegation struct {
+	LastResult       *remoteResponse `json:",omitempty"`
 	Host, Connection string
-	DevelopBase      string `json:",omitempty"`
+	Issue            string                     `json:",omitempty"`
+	Usage            *nodeUsage                 `json:",omitempty"`
+	Desktop          *desktopEvidence           `json:",omitempty"`
+	DesktopResults   map[string]desktopEvidence `json:",omitempty"`
+	LatestChecks     map[string]checkReceipt    `json:",omitempty"`
+	DevelopBase      string                     `json:",omitempty"`
 	Task             remoteRequest
 	Pending          *remoteRequest
 	Last             remoteResponse
@@ -179,7 +197,7 @@ func (d delegation) snapshotError(action string, r remoteResponse) string {
 	return ""
 }
 
-func controlRemote(dir string, s Session, a []string, printResult bool) error {
+func controlRemote(ctx context.Context, dir string, s Session, a []string, printResult bool) error {
 	if len(a) < 2 {
 		return errors.New("missing delegation ID")
 	}
@@ -224,7 +242,7 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 			return err
 		}
 	}
-	lease, err := lock(filepath.Join(root, "lock"), true)
+	lease, err := lock(filepath.Join(root, "lock"), printResult || action == "stop")
 	if err != nil {
 		return err
 	}
@@ -303,7 +321,7 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 			return errors.New("missing pause confirmation; repeat remote stop after updating the receiver")
 		}
 		if d.Pending != nil && !reflect.DeepEqual(*d.Pending, q) {
-			return errors.New("reconcile pending operation with remote status first")
+			return errors.New("check remote status first; if original reply is unconfirmed, explicitly retry it with the same ID or stop")
 		}
 		d.Pending = &q
 	}
@@ -325,14 +343,17 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	if action == "result" {
 		op.Action = "result"
 	}
-	if d.Pending != nil && (fresh || d.Pending.Action != "submit") {
+	if d.Pending != nil && d.Pending.Action == "reply" && action != "reply" {
+		op.QueryReply = d.Pending.Reply
+	}
+	if d.Pending != nil && (fresh || d.Pending.Action == "stop" || action == "reply") {
 		op = *d.Pending
 	}
 	send := func(req remoteRequest) (remoteResponse, error) {
 		if req.Mode != "" || req.Action == "reply" && req.Base != "" {
 			return sendTask(d.Host, s.Project.Path, req, materials)
 		}
-		return exchange(d.Host, req)
+		return exchangeData(ctx, d.Host, req, nil, "")
 	}
 	r, transportErr := send(op)
 	if transportErr != nil && op.Action == "submit" {
@@ -346,9 +367,21 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 		r, transportErr = send(d.Task)
 	}
 	if transportErr == nil && r.Error == "" {
-		r.Error = d.snapshotError(op.Action, r)
+		if op.QueryReply != "" && r.ReplyDigest != "" {
+			if r.ReplyDigest != replyDigest(*d.Pending) {
+				r.Error = "reply receipt conflict"
+			} else {
+				op = *d.Pending
+			}
+		}
+		r.ReplyDigest = ""
+		if r.Error == "" {
+			r.Error = d.snapshotError(op.Action, r)
+		}
 	}
+	d.Issue = r.Error
 	if transportErr != nil {
+		d.Issue = "SSH unavailable; last confirmed snapshot only"
 		d.Connection = "offline"
 	} else {
 		d.Connection = "online"
@@ -360,8 +393,8 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 			if op.Action == "reply" && op.Mode == "develop" && op.Base != "" && r.Mode == "develop" && r.Base == op.Base {
 				d.DevelopBase = op.Base
 			}
-			d.Last = r
-			if r.Status != "missing" && (d.Pending == nil || d.Pending.Action != "stop" ||
+			d.record(r)
+			if r.Status != "missing" && (d.Pending == nil || d.Pending.Action == "submit" || op.Action == "reply" || d.Pending.Action == "stop" &&
 				r.Intent == d.Pending.Intent && (r.Stopped || r.Status == "stopped")) {
 				d.Pending = nil
 			}
@@ -397,7 +430,7 @@ func controlRemote(dir string, s Session, a []string, printResult bool) error {
 	if r.Error != "" {
 		return errors.New(r.Error)
 	}
-	if !printResult && d.Pending != nil {
+	if !printResult && d.Pending != nil && d.Pending.Action == "stop" {
 		return errors.New("remote stop pending confirmation: " + id)
 	}
 	return nil

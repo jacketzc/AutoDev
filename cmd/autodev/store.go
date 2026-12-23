@@ -95,6 +95,7 @@ type Task struct {
 }
 
 type Run struct {
+	DesktopTicket                                                         string `json:",omitempty"`
 	Mode                                                                  string `json:",omitempty"`
 	ID, Role, Task, Tree, Base, Head, Prompt, Resume, From, Model, Effort string
 	Repo                                                                  string `json:",omitempty"`

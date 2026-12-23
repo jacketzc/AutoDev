@@ -252,7 +252,36 @@ autodev remote confirm win42 "$local_run"
 - Verify 允许 Git 忽略的构建产物，其余输出请写到树外。修改源码、索引、HEAD 或留下未跟踪文件都会使核验失败。仅在已有 Develop 授权时，才可用新回复 ID 和 `--mode develop --base "$D"` 追加修复。沿用原任务、线程和返工额度，保留旧分支。纯验证委派不能升级。
 - `same_candidate` 仍对照初始基线。确认最终候选用 `remote confirm`，它核对当前本机 HEAD、两端执行结果、Commit 和 Tree。检查实际测试范围与日志。主控会话的 `delegations/ID/product-*.json` 和 `verified-*.json` 分别保存回收和验证证据。验证通过不代表已获交付授权。
 
-**真机复验**　在两台已授权的 Linux 和 Windows 机器上分别配置接收与对方的 SSH 别名。使用两边已有的测试提交，按上例提交一个持续约一分钟的只读任务。确认收到启动回执后退出主控并断开测试连接，重连后查原 ID，核对 Session、Run 和 Thread，重复同一提交应保留原 Run。回复应产生新 Run 并沿用 Thread。另起长任务，在断网时取消，重连查到 stopped 后核对受托会话状态及子进程退出。交换两机角色重复。若 Windows 断线中止 Runner，保留该 Run 的日志与进程证据。当前版本无常驻接收服务。
+**真机复验**　在两台已授权的 Linux 和 Windows 机器上分别配置接收与对方的 SSH 别名。使用两边已有的测试提交，按上例提交一个持续约一分钟的只读任务。确认收到启动回执后退出主控并断开测试连接，重连后查原 ID，核对 Session、Run 和 Thread，重复同一提交应保留原 Run。回复应产生新 Run 并沿用 Thread。另起长任务，在断网时取消，重连查到 stopped 后核对受托会话状态及子进程退出。交换两机角色重复。若 Windows 断线中止 Runner，保留该 Run 的日志与进程证据。普通委派无需常驻服务。
+
+### 主控收尾和受管桌面验证（M3）
+
+在主控用 `autodev status SESSION_ID` 离线查看 `report`。加 `--refresh` 并行对账。每项委派列出节点、连接、最近回执、待答问题、待确认操作和证据缺口。恢复时优先处理待停止操作。查询和恢复都不会自动重新提交开发或回复。已确认的暂停成果可继续回收、集成、核验。若原回复始终没有回执，先检查目标机，再显式重试原 ID、原内容。用 `autodev usage SESSION_ID --json` 看各节点最后可见的累计用量，缺失值为 null。仅受托用户在 receiver.json 启用 `"CleanWorkers":true` 后，主控才能清理已在两端集成的空闲 Worker 树。保留会话、分支、集成树和 Verify 证据。
+
+需要真实桌面时，在受托用户的 receiver.json 增加 `DesktopChecks`，只登记已审核、非干扰式的功能检查。命令首项必须为绝对路径。例如在 Windows 目标机合并以下配置，按本机调整路径。
+
+```json
+{
+  "Enabled": true,
+  "Projects": {"github.com/jacketzc/AutoDev":"D:/src/AutoDev"},
+  "DesktopChecks": {"github.com/jacketzc/AutoDev":{"ui":["C:/Python312/python.exe","-I","D:/src/AutoDev/tests/desktop-functional.py"]}}
+}
+```
+
+1. 已登录的目标用户在本机图形终端运行 `autodev serve --desktop`。启动、登录 SSH 和允许开发都不会授权桌面操作。
+2. 在主控集成树执行以下命令。将 `ui42` 换成新 ID。通知用户在目标机接收终端输入 `grant ui42 PROXY_RUN COMMIT ui`，其中 PROXY_RUN 和 COMMIT 取活动回执的 Run 和 Base。受托 Proxy 只可观察检查结果。确认授权后再执行第三条命令。
+
+```sh
+autodev remote submit win-dev ui42 "$(git rev-parse HEAD)" "调用 desktop wait ui，报告功能证据和缺口" --mode verify
+autodev remote status ui42
+autodev remote desktop ui42 ui request1
+autodev agent wait remote:ui42
+autodev remote confirm ui42 "$local_run"
+```
+
+3. 目标终端输入 `revoke` 撤权，`quit` 退出。`temporary` 一次有效，重发相同请求 ID 不会再次启动。`session` 限本次 Proxy 进程、候选和检查范围。桌面不可用、失联或授权不足时查看 PENDING 原因，先继续无关工作。禁止抢焦点或解锁。视觉样式由用户验收。
+
+恢复使用 `autodev resume SESSION_ID`。先 `autodev clean SESSION_ID` 预览，确认后才用 `autodev clean --apply SESSION_ID`。回退时先 `autodev stop SESSION_ID` 并核实所有节点已停止，再退出接收端、恢复旧 PATH 和用户策略。[两端命令、证据边界及真机验收](docs/M3.md)
 
 ## 演示
 
@@ -319,7 +348,7 @@ Worker 返工上限按逻辑任务累计。非零常规轮次用完后，可用�
 | `autodev [path]` | 在当前或指定 Git 项目启动会话。 |
 | `autodev --agent codex\|deepseek [path]` | 新建会话并显式选择后端。 |
 | `autodev --approve-for-me [path]` | 以 Codex 原生自动审批审查器启动。 |
-| `autodev status [id]` | 查看会话列表或指定会话的详情。 |
+| `autodev status [--refresh] [id]` | 查看会话列表或指定会话的详情。 |
 | `autodev usage [SESSION_ID] [--json]` | 离线查看会话的可观测用量与统计覆盖缺口。 |
 | `autodev resume [--all] [id]` | 从当前目录或全局列表恢复原 Proxy 线程。 |
 | `autodev resume --recover [--all] [id]` | 原生线程无法恢复时，利用留存信息创建替代线程。 |
