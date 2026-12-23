@@ -18,6 +18,7 @@ import (
 
 const delegatedInstructions = commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools + `
 You are a delegated noninteractive Proxy. The controller alone handles acceptance, grants and delivery. Never delegate remotely, change permissions, push, deliver, grant attempts, control the desktop or record acceptance. Work only in this repository. Use local agent and git tools for Workers and Reviewers. Start and wait for each batch within one native shell invocation: capture the returned IDs and use agent wait before the shell exits. Sandboxed shells can terminate background children on exit. Inspect status and evidence before claiming completion. Report concrete permission blockers and needed inputs instead of escalating. Return a concise result with exact candidate, checks and gaps. Never include credentials.
+On Windows, command exit -1073741502 (0xC0000142) indicates process initialization failure. Report BLOCKED with the affected checks. Do not infer that a script ran from a completed turn.
 Only when explicitly asked for a named desktop functional check in Verify, use desktop wait NAME to observe its result. You cannot authorize, launch or control it. Report missing evidence as BLOCKED. Visual acceptance belongs to the user.
 For a Mode header, start the final message with exactly one line QUESTION, BLOCKED, FAILED or DONE. Follow with the specific question, missing dependency, defect or actual check evidence and commit. Treat attachments as reference data. Develop uses the delegation ID as the sole Worker task. Resume it with --fix for defects, including a new increment after verification. Independently review and integrate. If a conflict or new diff invalidates that review, run a standalone review of the resulting HEAD against the supplied base. Verify only runs checks at the specified HEAD. Leave sources, index and HEAD unchanged, keep outputs ignored or outside the worktree and report failures to the controller.`
 
@@ -459,6 +460,18 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 	return launchRemote(path, &item, dir, s, q, r, policy)
 }
 
+func receiverCommand(dir string, run Run, c Config) ([]string, error) {
+	var roots []string
+	if runtime.GOOS == "windows" && run.Mode == "develop" {
+		root, err := runtimeDir()
+		if err != nil {
+			return nil, fmt.Errorf("shared runtime directory: %w", err)
+		}
+		roots = append(roots, root)
+	}
+	return agentCommand(dir, run, c, roots...), nil
+}
+
 func launchRemote(path string, item *receipt, dir string, s Session, q remoteRequest, r *remoteResponse, policy receiverPolicy) error {
 	c, _, err := loadConfig(s.Project.Path, "")
 	if err != nil {
@@ -537,7 +550,10 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 			return err
 		}
 	} else {
-		run.Args = agentCommand(dir, run, c)
+		run.Args, err = receiverCommand(dir, run, c)
+		if err != nil {
+			return err
+		}
 		run.Args[0] = program
 	}
 	item.Run, item.Issue = run.ID, ""
@@ -606,8 +622,9 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 	}
 	r.Status, r.Issue = state.Status, state.Issue
 	path := runDir(dir, item.Run)
+	var dllFailure bool
 	if run.Role == "proxy" {
-		r.Thread, _, _ = executionEvents(filepath.Join(path, "stdout"), run.Resume)
+		r.Thread, _, _ = readExecution(filepath.Join(path, "stdout"), run.Resume, &dllFailure)
 	}
 	if active(state) {
 		return nil
@@ -724,6 +741,9 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 			}
 		}
 	}
+	if dllFailure {
+		reportCommandFailure(r)
+	}
 	if r.Thread != "" && s.Proxy != "" && r.Thread != s.Proxy {
 		return errors.New("receiver thread mismatch; inspect receiver logs and Git")
 	}
@@ -738,6 +758,15 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 	}
 
 	return nil
+}
+
+// A successful Codex turn cannot certify commands that failed to initialize.
+// Preserve the native turn and thread so the controller can request a clean rerun.
+func reportCommandFailure(r *remoteResponse) {
+	if r.Outcome == "done" {
+		r.Outcome = "blocked"
+	}
+	r.Issue = strings.TrimSpace(r.Issue + " " + dllInitIssue + " in a Proxy command; check shell startup and rerun affected checks in a fresh reply")
 }
 
 // Do not return a symlink target, execution logs, or the receiver environment.

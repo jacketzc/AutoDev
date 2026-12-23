@@ -590,7 +590,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 	}
 	slot, err := acquireSlot(r.Role, project.Common, limit, maximum)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s slot: %w", r.Role, err)
 	}
 	defer slot.Close()
 	if o.image != "" {

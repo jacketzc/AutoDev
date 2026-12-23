@@ -67,8 +67,17 @@ func usageTreeMatches(a, b string) bool {
 	return err == nil && x == y
 }
 
-func configRoot() string { return appDir("APPDATA", "Roaming") }
-func dataRoot() string   { return appDir("LOCALAPPDATA", "Local") }
+// Windows sandbox tokens can redirect both AppData variables. Keep nested
+// AutoDev commands on the launcher's session, configuration and shared locks.
+func configRoot() string { return boundRoot("AUTODEV_CONFIG_ROOT", "APPDATA", "Roaming") }
+func dataRoot() string   { return boundRoot("AUTODEV_DATA_ROOT", "LOCALAPPDATA", "Local") }
+func boundRoot(name, key, folder string) string {
+	if root := os.Getenv(name); os.Getenv("AUTODEV_SESSION") != "" && filepath.IsAbs(root) {
+		return root
+	}
+	return appDir(key, folder)
+}
+
 func appDir(key, folder string) string {
 	root := os.Getenv(key)
 	if !filepath.IsAbs(root) {

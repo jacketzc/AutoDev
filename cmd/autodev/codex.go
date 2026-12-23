@@ -159,16 +159,20 @@ type codexEvent struct {
 }
 
 func executionEvents(path, expected string) (id, turn, last string) {
+	return readExecution(path, expected, nil)
+}
+
+func readExecution(path, expected string, dllFailure *bool) (id, turn, last string) {
 	in, err := os.Open(path)
 	if err != nil {
 		return "", "", ""
 	}
 	defer in.Close()
-	id, turn, last, _ = scanCodexExecution(in, expected, nil)
+	id, turn, last, _ = scanCodexExecution(in, expected, nil, dllFailure)
 	return
 }
 
-func scanCodexExecution(in io.Reader, expected string, reviewConcern *bool) (id, turn, last string, err error) {
+func scanCodexExecution(in io.Reader, expected string, reviewConcern, dllFailure *bool) (id, turn, last string, err error) {
 	reader := bufio.NewReader(in)
 	var concern bool
 	for {
@@ -184,6 +188,17 @@ func scanCodexExecution(in io.Reader, expected string, reviewConcern *bool) (id,
 			case "turn.started", "turn.failed", "turn.completed":
 				turn, last = e.Type, e.Type
 			case "item.completed":
+				if dllFailure != nil && id != "" && (e.Thread == "" || e.Thread == id) {
+					var event struct {
+						Item struct {
+							Type string
+							Exit int64 `json:"exit_code"`
+						}
+					}
+					if json.Unmarshal(line, &event) == nil && event.Item.Type == "command_execution" && dllInitFailed(event.Item.Exit) {
+						*dllFailure = true
+					}
+				}
 				if reviewConcern != nil && id != "" && !concern {
 					if e.Thread != "" && e.Thread != id {
 						return "", "", e.Type, errors.New("Codex native item thread identity mismatch")
@@ -224,7 +239,7 @@ func codexReviewEvidence(path, expected, recorded string) (bool, error) {
 	in, err := os.Open(filepath.Join(path, "stdout"))
 	if err == nil {
 		defer in.Close()
-		id, _, _, err := scanCodexExecution(in, expected, &stdoutConcern)
+		id, _, _, err := scanCodexExecution(in, expected, &stdoutConcern, nil)
 		if err != nil {
 			return messageConcern, err
 		}
@@ -237,7 +252,7 @@ func codexReviewEvidence(path, expected, recorded string) (bool, error) {
 	return messageConcern || stdoutConcern, nil
 }
 
-func agentCommand(dir string, r Run, c Config) []string {
+func agentCommand(dir string, r Run, c Config, extraRoots ...string) []string {
 	program := c.Agents.Codex.Executable
 	if program == "" {
 		program = codexAgent
@@ -249,7 +264,7 @@ func agentCommand(dir string, r Run, c Config) []string {
 	args = append(args, "--json", "-o", filepath.Join(runDir(dir, r.ID), "message"))
 	policy := "workspace-write"
 	if r.Role == "proxy" {
-		roots, _ := json.Marshal([]string{dir})
+		roots, _ := json.Marshal(append([]string{dir}, extraRoots...))
 		args = append(args, "-c", "sandbox_workspace_write.writable_roots="+string(roots), "-c", "developer_instructions="+strconv.Quote(delegatedInstructions))
 	}
 	if r.Role == "reviewer" {

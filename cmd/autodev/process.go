@@ -23,20 +23,24 @@ type process struct {
 func treeLock(tree string) (*os.File, error) {
 	root, err := runtimeDir()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("shared runtime directory: %w", err)
 	}
 	// Two spellings of a new task can race before its directory exists.
 	// Coalesce lock names only. Ownership checks still use exact canonical paths.
 	if runtime.GOOS == "windows" {
 		tree = strings.ToUpper(tree)
 	}
-	return lock(filepath.Join(root, "tree-"+hashKey(tree)), false)
+	f, err := lock(filepath.Join(root, "tree-"+hashKey(tree)), false)
+	if err != nil {
+		return nil, fmt.Errorf("worktree lock: %w", err)
+	}
+	return f, nil
 }
 
 func acquireSlot(role, project string, effective, global int) (*os.File, error) {
 	root, err := runtimeDir()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("shared runtime directory: %w", err)
 	}
 	gate, err := lock(filepath.Join(root, "allocate-"+role), true)
 	if err != nil {
