@@ -23,15 +23,61 @@ func replyDigest(q remoteRequest) string {
 	return hashKey(string(raw))
 }
 
+// One slot per receiver session, candidate and check in this delegation.
+// A zero exit still needs a matching verified file. A nil exit supersedes
+// older evidence without claiming a result.
+type checkReceipt struct {
+	Run, Tree, Platform string
+	Exit                *int `json:",omitempty"`
+}
+
+func (r remoteResponse) checkKey(name string) string {
+	return r.Session + "/" + r.Base + "/" + name
+}
+
+func (d *delegation) remember(r remoteResponse, name, run string, exit *int) {
+	if d.LatestChecks == nil {
+		d.LatestChecks = make(map[string]checkReceipt)
+	}
+	d.LatestChecks[r.checkKey(name)] = checkReceipt{run, r.Tree, r.Platform, exit}
+}
+
+func (d *delegation) rememberFixed(r remoteResponse) {
+	if r.Mode != "verify" || !identifier.MatchString(r.Check) || !identifier.MatchString(r.Session) ||
+		!identifier.MatchString(r.Run) || r.ID != d.Task.ID || r.Key != d.Task.Key || !fullCommit.MatchString(r.Base) {
+		return
+	}
+	var exit *int
+	failed := r.Status == "failed" && r.Outcome == "failed" && r.Exit != nil && *r.Exit > 0 &&
+		!r.Stopped && r.Intent == "" && !r.Dirty && !r.BeforeLaunch && r.Error == ""
+	if r.Version == remoteProtocol && r.Head == r.Base && (r.confirms(d.Task) || failed) {
+		exit = r.Exit
+	}
+	d.remember(r, r.Check, r.Run, exit)
+}
+
+// Older state has only one ordered receipt preceding Last. Do not guess
+// the order of older attempts from the names or timestamps of proof files.
+func (d *delegation) restorePreviousCheck() {
+	if r := d.LastResult; r != nil && d.LatestChecks[r.checkKey(r.Check)].Run == "" {
+		d.rememberFixed(*r)
+	}
+}
+
 func (d *delegation) record(r remoteResponse) {
 	if r.Usage != nil {
 		d.Usage = r.Usage
 	}
-	if d.Last.Run != "" && r.Run != d.Last.Run && (d.Last.Status == "finished" || d.Last.Status == "failed" || d.Last.Status == "stopped") {
-		previous := d.Last
-		d.LastResult = &previous
-	}
+	// Both replies and polling serialize accepted snapshots under the
+	// delegation lock. A refresh of the same Run never changes their order.
 	if d.Last.Run != r.Run {
+		d.restorePreviousCheck()
+		d.rememberFixed(d.Last)
+		d.rememberDesktopFailures()
+		if d.Last.Run != "" && (d.Last.Status == "finished" || d.Last.Status == "failed" || d.Last.Status == "stopped") {
+			previous := d.Last
+			d.LastResult = &previous
+		}
 		d.Desktop, d.DesktopResults = nil, nil
 	}
 	d.Last = r
@@ -158,30 +204,27 @@ type candidateReport struct {
 	Checks                        []checkLine
 }
 
-// Match the live Run against its full snapshot. Earlier named checks are
-// independently verifiable from their confirmation and the local Run.
-func (d delegation) confirmedChecks(dir, commit, tree string, local map[string]bool) (string, []checkLine) {
-	if len(local) == 0 || !identifier.MatchString(d.Last.Session) || d.Last.Intent == "cancel" || d.Last.Intent == "abandon" {
-		return "", nil
+// Confirmation files prove success, never which attempt ran last.
+func (d delegation) confirmedChecks(dir, commit, tree string, local map[string]bool) map[string]string {
+	if len(local) == 0 {
+		return nil
 	}
 	root, err := openUsageRoot(dir)
 	if err != nil {
-		return "", nil
+		return nil
 	}
 	defer root.Close()
 	files, err := openUsagePath(root, filepath.Join("delegations", d.Task.ID), true)
 	if err != nil {
-		return "", nil
+		return nil
 	}
 	defer files.Close()
 	names, err := files.Readdirnames(-1)
 	if err != nil {
-		return "", nil
+		return nil
 	}
 	slices.Sort(names)
-	seen := map[string]bool{}
-	var current string
-	var previous []checkLine
+	proofs := map[string]string{}
 	for _, name := range names {
 		if !strings.HasPrefix(name, "verified-") || !strings.HasSuffix(name, ".json") {
 			continue
@@ -192,26 +235,50 @@ func (d delegation) confirmedChecks(dir, commit, tree string, local map[string]b
 			continue
 		}
 		r := proof.Remote
-		if name != "verified-"+proof.Local+"-"+r.Run+".json" || seen[r.Run] || !r.confirms(d.Task) ||
+		if name != "verified-"+proof.Local+"-"+r.Run+".json" || proofs[r.Run] != "" || !r.confirms(d.Task) ||
 			r.Version != remoteProtocol || r.Session != d.Last.Session || r.Head != commit || r.Tree != tree {
 			continue
 		}
-		path := "delegations/" + d.Task.ID + "/" + name
 		if r.Run == d.Last.Run {
 			if !sameExecution(r, d.Last) {
 				continue
 			}
-			current = path
-		} else if r.Check != "" {
-			previous = append(previous, checkLine{Host: d.Host, Platform: r.Platform, Check: r.Check, Commit: commit, Tree: tree, Evidence: path, Conclusion: "PASS"})
+		} else if r.Check == "" || d.LatestChecks[r.checkKey(r.Check)].Run != r.Run {
+			continue
 		}
-		seen[r.Run] = true
+		proofs[r.Run] = "delegations/" + d.Task.ID + "/" + name
 	}
-	return current, previous
+	return proofs
 }
 
-func (d delegation) desktopChecks(commit, tree string, reconciled bool) []checkLine {
+func (d delegation) previousChecks(commit, tree string, proofs map[string]string) []checkLine {
 	r := d.Last
+	prefix := r.Session + "/" + commit + "/"
+	var lines []checkLine
+	for _, key := range slices.Sorted(maps.Keys(d.LatestChecks)) {
+		name, ok := strings.CutPrefix(key, prefix)
+		if !ok || r.Mode == "verify" && r.Base == commit && r.Check == name {
+			continue
+		}
+		saved := d.LatestChecks[key]
+		if saved.Run == r.Run || saved.Tree != tree || !identifier.MatchString(saved.Run) {
+			continue
+		}
+		line := checkLine{Host: d.Host, Platform: saved.Platform, Check: name, Commit: commit, Tree: tree,
+			Evidence: d.Task.ID + "/" + r.Session + "/runs/" + saved.Run, Conclusion: "PENDING", Reason: "need final Verify and remote confirm"}
+		if saved.Exit != nil && *saved.Exit > 0 {
+			line.Conclusion, line.Reason = "FAIL", "check failed; inspect runs/"+saved.Run
+		} else if strings.HasPrefix(name, "desktop ") {
+			continue // Historical desktop evidence cannot authorize or pass another Proxy.
+		} else if saved.Exit != nil && *saved.Exit == 0 && proofs[saved.Run] != "" {
+			line.Conclusion, line.Reason, line.Evidence = "PASS", "", proofs[saved.Run]
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func (d delegation) desktopResults() map[string]desktopEvidence {
 	results := maps.Clone(d.DesktopResults)
 	if results == nil {
 		results = map[string]desktopEvidence{}
@@ -221,18 +288,55 @@ func (d delegation) desktopChecks(commit, tree string, reconciled bool) []checkL
 			results[e.Run] = *e
 		}
 	}
-	candidate := reconciled && r.Mode == "verify" && r.Check == "" && identifier.MatchString(r.Run) &&
+	return results
+}
+
+// Only failures corroborated by the departing Proxy may survive a Run switch.
+func (d *delegation) rememberDesktopFailures() {
+	r := d.Last
+	if d.Desktop == nil && len(d.DesktopResults) == 0 {
+		return
+	}
+	results := d.desktopResults()
+	// Older state has no ordering for multiple terminal runs of one scope.
+	count := map[string]int{}
+	for _, e := range results {
+		if e.terminal() {
+			count[e.Scope]++
+		}
+	}
+	for run, e := range results {
+		name := "desktop " + e.Scope
+		latest := d.LatestChecks[r.checkKey(name)].Run
+		if latest != run && !(latest == "" && count[e.Scope] == 1) {
+			continue
+		}
+		if run == e.Run && e.Conclusion == "FAIL" && d.matchesDesktop(e, r.Base, r.Tree) {
+			d.remember(r, name, run, e.Exit)
+		}
+	}
+}
+
+func (d delegation) matchesDesktop(e desktopEvidence, commit, tree string) bool {
+	r := d.Last
+	candidate := r.Mode == "verify" && r.Check == "" && identifier.MatchString(r.Run) &&
 		identifier.MatchString(r.Session) && r.ID == d.Task.ID && r.Key == d.Task.Key && r.Base == commit && r.Head == commit && r.Tree == tree
 	// A finished FAILED or BLOCKED turn can corroborate a failed check,
 	// but only a completed turn may support a pass.
 	failed := r.Status == "finished" && (r.Outcome == "failed" || r.Outcome == "blocked") &&
 		!r.Stopped && !r.Dirty && !r.BeforeLaunch && r.Intent == "" && r.Error == "" && r.Issue == ""
+	return candidate && e.terminal() && e.Proxy == r.Run && e.Commit == commit && e.Tree == tree &&
+		(r.completed() || failed && e.Conclusion == "FAIL")
+}
+
+func (d delegation) desktopChecks(commit, tree string, reconciled bool) []checkLine {
+	r := d.Last
+	results := d.desktopResults()
 	var lines []checkLine
 	for _, run := range slices.Sorted(maps.Keys(results)) {
 		e := results[run]
 		line := checkLine{Host: d.Host, Platform: r.Platform, Check: "desktop " + e.Scope, Evidence: d.Task.ID + "/" + r.Session + "/runs/" + e.Run, Commit: e.Commit, Tree: e.Tree, Conclusion: e.Conclusion, Reason: e.Reason}
-		matched := candidate && e.terminal() && e.Run == run && e.Proxy == r.Run && e.Commit == commit && e.Tree == tree
-		if line.Conclusion != "PENDING" && !(matched && (r.completed() || failed && e.Conclusion == "FAIL")) {
+		if line.Conclusion != "PENDING" && (!reconciled || e.Run != run || !d.matchesDesktop(e, commit, tree)) {
 			line.Conclusion, line.Reason = "PENDING", "desktop evidence not reconciled for current candidate"
 		}
 		lines = append(lines, line)
@@ -302,8 +406,12 @@ func sessionReport(dir string, s Session, states []RunStatus, commit string) can
 		online := d.Connection == "online" && d.Pending == nil && d.Issue == ""
 		var proof string
 		var previous []checkLine
-		if online && valid {
-			proof, previous = d.confirmedChecks(dir, commit, report.Tree, local)
+		activeOrDone := r.Intent == "" && !r.Stopped && r.Status != "interrupted" && r.Status != "stopping" && r.Status != "stopped" || r.completed()
+		if online && valid && activeOrDone && identifier.MatchString(r.Session) && identifier.MatchString(r.Run) {
+			d.restorePreviousCheck()
+			proofs := d.confirmedChecks(dir, commit, report.Tree, local)
+			proof = proofs[r.Run]
+			previous = d.previousChecks(commit, report.Tree, proofs)
 		}
 		desktop := d.desktopChecks(commit, report.Tree, online && valid)
 		e := d.Desktop

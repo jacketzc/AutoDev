@@ -166,6 +166,7 @@ type delegation struct {
 	Usage            *nodeUsage                 `json:",omitempty"`
 	Desktop          *desktopEvidence           `json:",omitempty"`
 	DesktopResults   map[string]desktopEvidence `json:",omitempty"`
+	LatestChecks     map[string]checkReceipt    `json:",omitempty"`
 	DevelopBase      string                     `json:",omitempty"`
 	Task             remoteRequest
 	Pending          *remoteRequest

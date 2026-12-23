@@ -56,6 +56,10 @@ func (d *delegation) recordDesktop(e desktopEvidence) {
 		d.DesktopResults[old.Run] = *old
 	}
 	if e.terminal() {
+		// A replay of an older request must not reorder checks of this scope.
+		if _, seen := d.DesktopResults[e.Run]; !seen && e.Proxy == d.Last.Run && e.Commit == d.Last.Base {
+			d.remember(d.Last, "desktop "+e.Scope, e.Run, nil)
+		}
 		delete(d.DesktopResults, e.Run)
 	}
 	d.Desktop = &e

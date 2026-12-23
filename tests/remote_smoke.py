@@ -500,7 +500,9 @@ def test_remote(binary):
                 policy.write_text(json.dumps({"Enabled":True,"Roots":[str(other/"repos")],
                     "Checks":{"example.invalid/org/repo":{
                         "test":[sys.executable,"check.py"],
-                        "syntax":[sys.executable,"-c","compile(open('check.py').read(),'check.py','exec')"],
+                        "syntax":[sys.executable,"-c",
+                            "import pathlib,sys; compile(open('check.py').read(),'check.py','exec'); "
+                            "sys.exit(int(pathlib.Path(sys.argv[1]).exists()))",str(other/"fail-syntax")],
                         "bad":[sys.executable,"-c","open('check.py','a').write('# corrupt')"]}}}))
                 change(".gitignore","build/\n")
                 start = change("check.py", "from pathlib import Path\n"
@@ -594,6 +596,42 @@ def test_remote(binary):
                 first_file.write_text(json.dumps(dict(proof,local_exit=1)))
                 assert confirmed_checks()==expected[1:]
                 first_file.write_bytes(original)
+
+                # A confirmation predating a failed rerun must never become current again.
+                def repeat(name, reply):
+                    remote("reply",task,reply,"repeat "+name,"--mode","verify","--base",candidate,"--check",name)
+                    return wait_for("remote:"+task)[0]["Last"]
+                def rows(*options):
+                    report=invoke("status",*options,session)["report"]
+                    return sorted((c["Check"],c["Conclusion"],c["Evidence"]) for c in report["Checks"] if c["Host"]==peer)
+                marker=other/"fail-syntax"
+                marker.touch()
+                try:
+                    failed=repeat("syntax","syntax2")
+                    assert failed["Outcome"]=="failed" and failed["Exit"]==1,failed
+                    remote("confirm",task,local,ok=False)
+                finally:
+                    marker.unlink()
+                assert repeat("test","test2")["Outcome"]=="done"
+                test=remote("confirm",task,local)["remote"]
+                invoke("resume",session)
+                runs=task+"/"+failed["Session"]+"/runs/"
+                verified="delegations/"+task+"/verified-"+local+"-"
+                expected=[("syntax","FAIL",runs+failed["Run"]),("test","PASS",verified+test["Run"]+".json")]
+                for actual in (rows("--refresh"),rows()):
+                    assert actual==expected,(actual,expected)
+                # Move past PreviousResult and leave the new test Run unconfirmed.
+                newer=repeat("test","test3")
+                assert newer["Outcome"]=="done"
+                expected[1]=("test","PENDING",runs+newer["Run"])
+                assert rows()==expected,rows()
+                retry=repeat("syntax","syntax3")
+                assert retry["Outcome"]=="done"
+                expected[0]=("syntax","PENDING",runs+retry["Run"])
+                assert rows()==expected,rows()
+                remote("confirm",task,local)
+                expected[0]=("syntax","PASS",verified+retry["Run"]+".json")
+                assert rows("--refresh")==expected,rows()
                 assert count()==before+2
                 print("M2 verified",json.dumps(proof),flush=True)
                 (other/"slow").touch()

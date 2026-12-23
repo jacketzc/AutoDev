@@ -44,7 +44,8 @@ func TestDesktopReport(t *testing.T) {
 			if code != 0 {
 				e.Conclusion = "FAIL"
 			}
-			d := delegation{Host: "target", Connection: "online", Task: remoteRequest{ID: r.ID, Key: r.Key}, Last: r, Desktop: &e}
+			d := delegation{Host: "target", Connection: "online", Task: remoteRequest{ID: r.ID, Key: r.Key}, Last: r}
+			d.recordDesktop(e)
 			save := func() {
 				if err := writeJSON(filepath.Join(root, "state.json"), d); err != nil {
 					t.Fatal(err)
@@ -107,6 +108,27 @@ func TestDesktopReport(t *testing.T) {
 					t.Fatal(err)
 				}
 				check(tc.want)
+			}
+			// The Proxy's grant and current desktop slot do not follow a reply.
+			// A verified failure on this candidate still belongs in Checks.
+			if tc.want == "FAIL" {
+				d, err = readDelegation(dir, r.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next := r
+				zero := 0
+				next.Run, next.Check, next.Outcome, next.Message, next.Exit = newID(), "test", "done", "", &zero
+				d.record(next)
+				save()
+				check("FAIL")
+				next.Run, next.Check = newID(), ""
+				d.record(next)
+				if d.Desktop != nil || d.DesktopResults != nil {
+					t.Fatal("inherited desktop state from another Proxy")
+				}
+				save()
+				check("FAIL")
 			}
 		})
 	}
