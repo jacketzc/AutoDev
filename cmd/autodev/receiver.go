@@ -851,16 +851,24 @@ func preflightDevelopment(tree, old, base string) error {
 
 // prepareWorker writes the binding before git worktree add. Under the Worker
 // tree lock, distinguish that failed first attempt from a lost worktree.
-func checkUnstartedWorker(dir string, s Session) error {
+func checkUnstartedWorker(dir string, s Session, unbound bool) error {
 	uncertain := errors.New("missing Worker worktree with prior or incomplete state; inspect before retrying")
-	var task Task
-	if err := readJSON(taskPath(dir, s.Delegation), &task); err != nil {
-		return err
+	binding := taskPath(dir, s.Delegation)
+	if unbound {
+		// A lost binding must not hide evidence of an earlier launch.
+		if _, err := os.Lstat(binding); !errors.Is(err, os.ErrNotExist) {
+			return uncertain
+		}
+	} else {
+		var task Task
+		if err := readJSON(binding, &task); err != nil {
+			return err
+		}
+		if task.ID != s.Delegation || task.Repo != "" || len(task.Rounds) != 0 || len(task.RemedyGrants) != 0 {
+			return uncertain
+		}
 	}
-	if task.ID != s.Delegation || task.Repo != "" || len(task.Rounds) != 0 || len(task.RemedyGrants) != 0 {
-		return uncertain
-	}
-	if _, err := os.Lstat(filepath.Join(dir, "tasks", task.ID+".base.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(dir, "tasks", s.Delegation+".base.json")); !errors.Is(err, os.ErrNotExist) {
 		return uncertain
 	}
 	notes, err := os.ReadDir(filepath.Join(dir, "notes"))
@@ -877,7 +885,7 @@ func checkUnstartedWorker(dir string, s Session) error {
 			return uncertain
 		}
 	}
-	refs, err := git(integration(dir), "for-each-ref", "--format=%(refname)", "refs/heads/autodev/"+s.ID+"/"+task.ID, "refs/autodev/"+s.ID)
+	refs, err := git(integration(dir), "for-each-ref", "--format=%(refname)", "refs/heads/autodev/"+s.ID+"/"+s.Delegation, "refs/autodev/"+s.ID)
 	if err != nil {
 		return err
 	}
@@ -889,7 +897,7 @@ func checkUnstartedWorker(dir string, s Session) error {
 		return err
 	}
 	for _, field := range strings.Split(list, "\x00") {
-		if strings.EqualFold(field, "worktree "+filepath.ToSlash(workerTree(dir, task.ID))) {
+		if strings.EqualFold(field, "worktree "+filepath.ToSlash(workerTree(dir, s.Delegation))) {
 			return uncertain
 		}
 	}
@@ -904,13 +912,16 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 	var previous string
 	baseline := filepath.Join(dir, "tasks", s.Delegation+".base.json")
 	err := readJSON(taskPath(dir, s.Delegation), &task)
+	unbound := errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		if _, pending, err := pendingProxyRound(dir, task); err != nil || pending {
 			return errors.New("resolve pending Worker repair first")
 		}
-		trees = append(trees, workerTree(dir, s.Delegation))
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if !unbound {
 		return err
+	}
+	if !unbound || runtime.GOOS == "windows" {
+		trees = append(trees, workerTree(dir, s.Delegation))
 	}
 	var steps []developmentSwitch
 	hasWorker := false
@@ -922,10 +933,13 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 		defer guard.Close()
 		if tree != integration(dir) {
 			if _, err := os.Lstat(tree); runtime.GOOS == "windows" && errors.Is(err, os.ErrNotExist) {
-				if err := checkUnstartedWorker(dir, s); err != nil {
+				if err := checkUnstartedWorker(dir, s, unbound); err != nil {
 					return err
 				}
 				continue
+			}
+			if unbound {
+				return errors.New("missing task binding for existing Worker tree")
 			}
 			hasWorker = true
 		}

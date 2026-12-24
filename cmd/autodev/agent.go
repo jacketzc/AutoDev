@@ -775,11 +775,11 @@ func prepareWorker(dir string, s Session, project Project, r *Run, o agentOption
 		if r.Resume != "" {
 			return "", errors.New("the original worktree is unavailable; use a new task based on the applicable result")
 		}
-		if runtime.GOOS == "windows" && s.DelegationMode == "develop" && !newTask {
+		if runtime.GOOS == "windows" && s.DelegationMode == "develop" {
 			if o.fix || o.remedy != "" {
 				return "", errors.New("inspect missing Worker tree; retry an unstarted task without --fix or --remedy")
 			}
-			if err := checkUnstartedWorker(dir, s); err != nil {
+			if err := checkUnstartedWorker(dir, s, newTask); err != nil {
 				return "", err
 			}
 		}

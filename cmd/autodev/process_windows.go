@@ -151,11 +151,14 @@ func startLeased(cmd *exec.Cmd, files []*os.File, mode leaseMode, extra ...windo
 		handles = append(handles, strconv.FormatUint(uint64(duplicate), 10))
 	}
 	if mode != leaseOnly {
-		attr.CreationFlags |= windows.DETACHED_PROCESS
+		// Give background commands a shared, invisible console. A detached
+		// Runner has no console to inherit, so each Git or shell invocation
+		// can allocate a new terminal window.
+		attr.CreationFlags |= windows.CREATE_NO_WINDOW
 		cmd.Args[len(cmd.Args)-1] = strings.Join(handles, ",")
 	}
-	// DETACHED_PROCESS only detaches the console. The receiver's SSH
-	// job can close as soon as submit/reply returns. Never retry attached
+	// Console isolation does not detach a process from the receiver's SSH
+	// job, which can close as soon as submit/reply returns. Never retry attached
 	// or apply breakaway to local launches or the _drain lease guard.
 	if mode == receiverRunner {
 		attr.CreationFlags |= windows.CREATE_BREAKAWAY_FROM_JOB

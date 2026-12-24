@@ -8,7 +8,7 @@ import (
 )
 
 func TestReceiverBindingRetry(t *testing.T) {
-	for _, state := range []string{"same", "advance", "run", "branch", "baseline", "round", "result", "registration", "unknown"} {
+	for _, state := range []string{"same", "advance", "run", "branch", "baseline", "round", "result", "registration", "unknown", "first", "lost-run", "lost-base"} {
 		t.Run(state, func(t *testing.T) {
 			must := func(err error) {
 				t.Helper()
@@ -47,6 +47,51 @@ func TestReceiverBindingRetry(t *testing.T) {
 			proxy := Run{ID: newID(), Role: "proxy", Tree: integration(dir)}
 			must(os.Mkdir(runDir(dir, proxy.ID), 0700))
 			must(writeJSON(filepath.Join(runDir(dir, proxy.ID), "run.json"), proxy))
+			if state == "first" || state == "lost-run" || state == "lost-base" {
+				must(os.Remove(binding))
+				switch state {
+				case "first":
+					item := receipt{Base: next, DevelopBase: project.Base, Run: newID()}
+					must(advanceDevelopment(dir, s, filepath.Join(dir, "receipt.json"), &item))
+					got, err := prepareWorker(dir, s, project, &run, agentOptions{prompt: task.Prompt})
+					must(err)
+					var saved Task
+					must(readJSON(binding, &saved))
+					if got != next || saved.ID != task.ID || len(saved.Rounds) != 0 || len(saved.RemedyGrants) != 0 {
+						t.Fatal("unexpected initial Worker state")
+					}
+					return
+				case "lost-run":
+					must(os.Mkdir(runDir(dir, run.ID), 0700))
+					must(writeJSON(filepath.Join(runDir(dir, run.ID), "run.json"), run))
+					run.ID = newID()
+				case "lost-base":
+					must(writeJSON(baseline, next))
+				}
+				item := receipt{Base: next, DevelopBase: project.Base, Run: newID()}
+				if err := advanceDevelopment(dir, s, filepath.Join(dir, "receipt.json"), &item); err == nil || item.DevelopBase != project.Base {
+					t.Error("advanced after losing binding")
+				}
+				if _, err := prepareWorker(dir, s, project, &run, agentOptions{prompt: task.Prompt}); err == nil {
+					t.Error("recreated Worker after losing binding")
+				}
+				for _, path := range []string{binding, tree} {
+					if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("unexpected change at %s", path)
+					}
+				}
+				var saved string
+				err = readJSON(baseline, &saved)
+				if state == "lost-base" {
+					must(err)
+					if saved != next {
+						t.Error("overwrote existing baseline")
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Error("published a baseline")
+				}
+				return
+			}
 			switch state {
 			case "run":
 				must(os.Mkdir(runDir(dir, run.ID), 0700))

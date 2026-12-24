@@ -69,6 +69,35 @@ func TestWindowsSetup(t *testing.T) {
 	}
 }
 
+func TestWindowsRunnerConsole(t *testing.T) {
+	const role = "AUTODEV_TEST_CONSOLE"
+	child := exec.Command(os.Args[0], "-test.run=^TestWindowsRunnerConsole$", "")
+	var out bytes.Buffer
+	child.Stdout, child.Stderr = &out, &out
+	switch os.Getenv(role) {
+	case "":
+		child.Env = append(os.Environ(), role+"=runner")
+		if err := startLeased(child, nil, detachedProcess); err != nil {
+			t.Fatal(err)
+		}
+		if err := child.Wait(); err != nil {
+			t.Fatal(err, out.String())
+		}
+	case "runner":
+		child.Env = append(os.Environ(), role+"=command")
+		if err := child.Run(); err != nil {
+			t.Fatal(err, out.String())
+		}
+	case "command":
+		var ids [8]uint32
+		list := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleProcessList")
+		n, _, err := list.Call(uintptr(unsafe.Pointer(&ids[0])), uintptr(len(ids)))
+		if n == 0 || n > uintptr(len(ids)) || !slices.Contains(ids[:n], uint32(os.Getppid())) {
+			t.Fatalf("command did not inherit Runner console: %v (%d, %v)", ids, n, err)
+		}
+	}
+}
+
 func TestWindowsLease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lock")
 	lease, err := lock(path, false)
