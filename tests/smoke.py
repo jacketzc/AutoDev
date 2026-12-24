@@ -264,8 +264,24 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
         (stopped_logs/"stdout").write_bytes(stopped_stdout)
         (stopped_logs/"result.json").write_bytes(stopped_result)
 
+    # A launched CLI may exit before emitting thread.started. Only the
+    # original request may retry without a repair, and capture must wait.
+    env["AUTODEV_TEST_INIT_FAILURE"]="1"
+    try:
+        startup=start(third,"handoff","NO_COMMIT")
+    finally:
+        env.pop("AUTODEV_TEST_INIT_FAILURE")
+    fault=wait(third,startup)
+    result=fault["Result"]
+    assert result["Exit"]==1 and not result["Thread"] and not result["Turn"],fault
+    assert result["Head"]==fault["Base"] and not result["Dirty"]
+    error=invoke("agent","capture",startup,"--commit-message","premature","--","handoff.txt",session=third,ok=False)
+    assert "completed worker turn" in error,error
+    assert "runtime recovery keeps" in invoke("agent","start","worker","--task","handoff",
+                                              "--prompt","changed request",session=third,ok=False)
     handoff=start(third,"handoff","NO_COMMIT")
     dirty=wait(third,handoff)
+    assert dirty["Round"]==0 and dirty["Tree"]==fault["Tree"] and dirty["Result"]["Turn"]=="turn.completed"
     assert dirty["Result"]["Dirty"] and dirty["Result"]["Head"]==dirty["Base"]
     worktree=Path(dirty["Tree"])
     (worktree/"local-note").write_text("keep this uncommitted")

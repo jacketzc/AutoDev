@@ -88,6 +88,8 @@ elif args[0] == "resume":
     sys.exit(int(os.getenv("AUTODEV_TEST_PROXY_EXIT_CODE", "0")))
 elif args[0] == "exec":
     prompt = sys.stdin.read()
+    if os.getenv("AUTODEV_TEST_INIT_FAILURE"):
+        sys.exit("failed to initialize in-process app-server client: Access denied (os error 5)")
     if prompt == "BEFORE_EVENT":
         Path(os.environ["TEST_LOG"]+".started").touch()
         time.sleep(30)
