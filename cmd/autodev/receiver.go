@@ -881,7 +881,14 @@ func checkUnstartedWorker(dir string, s Session, unbound bool) error {
 	}
 	for _, entry := range runs {
 		run, err := loadRun(dir, entry.Name())
-		if err != nil || run.Role != "proxy" && run.Role != "verify" {
+		if err != nil {
+			return uncertain
+		}
+		// An explicit base/head review of the integration tree needs no Worker.
+		if run.Role == "reviewer" && run.From == "" && run.Tree == integration(dir) && run.Repo == "" && run.Base != "" && run.Head != "" {
+			continue
+		}
+		if run.Role != "proxy" && run.Role != "verify" {
 			return uncertain
 		}
 	}

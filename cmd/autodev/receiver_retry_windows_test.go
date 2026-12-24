@@ -8,7 +8,7 @@ import (
 )
 
 func TestReceiverBindingRetry(t *testing.T) {
-	for _, state := range []string{"same", "advance", "run", "branch", "baseline", "round", "result", "registration", "unknown", "first", "lost-run", "lost-base"} {
+	for _, state := range []string{"same", "advance", "run", "branch", "baseline", "round", "result", "registration", "unknown", "first", "lost-run", "lost-base", "unbound-tree", "worker-review"} {
 		t.Run(state, func(t *testing.T) {
 			must := func(err error) {
 				t.Helper()
@@ -47,10 +47,25 @@ func TestReceiverBindingRetry(t *testing.T) {
 			proxy := Run{ID: newID(), Role: "proxy", Tree: integration(dir)}
 			must(os.Mkdir(runDir(dir, proxy.ID), 0700))
 			must(writeJSON(filepath.Join(runDir(dir, proxy.ID), "run.json"), proxy))
-			if state == "first" || state == "lost-run" || state == "lost-base" {
+			switch state {
+			case "unbound-tree":
+				_, err := prepareWorker(dir, s, project, &run, agentOptions{prompt: task.Prompt})
+				must(err)
+				must(os.Remove(binding))
+				if _, err := prepareWorker(dir, s, project, &run, agentOptions{fix: true}); err == nil {
+					t.Error("rebound an existing Worker")
+				}
+				if _, err := os.Lstat(binding); !errors.Is(err, os.ErrNotExist) {
+					t.Error("replaced lost binding")
+				}
+				return
+			case "first", "lost-run", "lost-base":
 				must(os.Remove(binding))
 				switch state {
 				case "first":
+					review := Run{ID: newID(), Role: "reviewer", Tree: integration(dir), Base: project.Base, Head: next}
+					must(os.Mkdir(runDir(dir, review.ID), 0700))
+					must(writeJSON(filepath.Join(runDir(dir, review.ID), "run.json"), review))
 					item := receipt{Base: next, DevelopBase: project.Base, Run: newID()}
 					must(advanceDevelopment(dir, s, filepath.Join(dir, "receipt.json"), &item))
 					got, err := prepareWorker(dir, s, project, &run, agentOptions{prompt: task.Prompt})
@@ -93,6 +108,10 @@ func TestReceiverBindingRetry(t *testing.T) {
 				return
 			}
 			switch state {
+			case "worker-review":
+				review := Run{ID: newID(), Role: "reviewer", Tree: tree, From: run.ID, Task: task.ID}
+				must(os.Mkdir(runDir(dir, review.ID), 0700))
+				must(writeJSON(filepath.Join(runDir(dir, review.ID), "run.json"), review))
 			case "run":
 				must(os.Mkdir(runDir(dir, run.ID), 0700))
 				must(writeJSON(filepath.Join(runDir(dir, run.ID), "run.json"), run))

@@ -792,6 +792,9 @@ func prepareWorker(dir string, s Session, project Project, r *Run, o agentOption
 			return "", err
 		}
 	} else if newTask {
+		if runtime.GOOS == "windows" && s.DelegationMode == "develop" {
+			return "", errors.New("missing task binding for existing Worker tree")
+		}
 		// Older sessions can have a primary tree from a failed launch.
 		if r.Repo != "" {
 			return "", errors.New("existing unbound worktree belongs to the initial repository")
