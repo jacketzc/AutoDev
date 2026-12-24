@@ -275,6 +275,9 @@ with tempfile.TemporaryDirectory(prefix="autodev-smoke-") as temp:
     result=fault["Result"]
     assert result["Exit"]==1 and not result["Thread"] and not result["Turn"],fault
     assert result["Head"]==fault["Base"] and not result["Dirty"]
+    startup_log=sessions/third/"runs"/startup
+    assert not (startup_log/"stdout").read_bytes()
+    assert b"Access denied (os error 5)" in (startup_log/"stderr").read_bytes()
     error=invoke("agent","capture",startup,"--commit-message","premature","--","handoff.txt",session=third,ok=False)
     assert "completed worker turn" in error,error
     assert "runtime recovery keeps" in invoke("agent","start","worker","--task","handoff",
