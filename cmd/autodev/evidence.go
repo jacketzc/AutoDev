@@ -30,6 +30,12 @@ func verifySource(tree, base string) error {
 	return cleanTree(tree)
 }
 
+const dllInitIssue = "Windows process initialization failed (0xC0000142 STATUS_DLL_INIT_FAILED)"
+
+func dllInitFailed(code int64) bool {
+	return code == -1073741502 || code == 0xC0000142
+}
+
 func fixedOutcome(run Run, state RunStatus, r *remoteResponse) error {
 	result := state.Result
 	if result == nil || r.Status != "finished" {
@@ -38,6 +44,9 @@ func fixedOutcome(run Run, state RunStatus, r *remoteResponse) error {
 	r.Exit = &result.Exit
 	if result.Stopped || result.Exit != 0 || result.Error != "" || result.Issue != "" {
 		r.Status, r.Outcome, r.Issue = "failed", "failed", "check failed; inspect runs/"+run.ID
+		if dllInitFailed(int64(result.Exit)) {
+			r.Issue = dllInitIssue + " starting check; inspect runs/" + run.ID
+		}
 	} else if result.Head != run.Base || result.Dirty || r.Dirty || r.Head != run.Base || verifySource(run.Tree, run.Base) != nil {
 		r.Status, r.Outcome, r.Issue = "failed", "failed", "verification source changed"
 	} else {

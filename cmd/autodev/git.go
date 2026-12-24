@@ -175,7 +175,7 @@ func verifyTree(project Project, tree string) error {
 func addTree(project Project, session, source, tree, name, base string) error {
 	branch := "autodev/" + session + "/" + name
 	if _, err := git(source, "worktree", "add", "-b", branch, tree, base); err != nil {
-		return err
+		return fmt.Errorf("worktree creation: %w", err)
 	}
 	return verifyTree(project, tree)
 }

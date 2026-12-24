@@ -13,13 +13,16 @@ args = sys.argv[1:]
 def emit(record):
     print(json.dumps(record), flush=True)
 
-def check_proxy_roots(tree):
+def check_proxy_roots(tree, develop=False):
     assert "--add-dir" not in args
     key = "sandbox_workspace_write.writable_roots="
     roots = [json.loads(value[len(key):]) for flag, value in zip(args, args[1:])
              if flag == "-c" and value.startswith(key)]
     assert Path(tree).samefile(Path.cwd()) and (Path(tree).name == "integration" or Path(tree).name.startswith("verify-"))
-    assert roots == [[str(Path(tree).parent)]], roots
+    expected = [str(Path(tree).parent)]
+    if os.name == "nt" and develop:
+        expected.append(str(Path(os.environ["LOCALAPPDATA"])/"autodev"/"runtime"))
+    assert roots == [expected], roots
 
 # When armed by fake SSH, intercept the Runner's worktree check before
 # startManaged. The receiver itself and all Git operations still use real Git.
@@ -85,6 +88,8 @@ elif args[0] == "resume":
     sys.exit(int(os.getenv("AUTODEV_TEST_PROXY_EXIT_CODE", "0")))
 elif args[0] == "exec":
     prompt = sys.stdin.read()
+    if os.getenv("AUTODEV_TEST_INIT_FAILURE"):
+        sys.exit("failed to initialize in-process app-server client: Access denied (os error 5)")
     if prompt == "BEFORE_EVENT":
         Path(os.environ["TEST_LOG"]+".started").touch()
         time.sleep(30)
@@ -92,7 +97,7 @@ elif args[0] == "exec":
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
     if os.getenv("AUTODEV_ROLE") == "proxy":
-        check_proxy_roots(Path.cwd())
+        check_proxy_roots(Path.cwd(), prompt.startswith("Mode: develop."))
         with Path(os.environ["TEST_LOG"]).open("a") as log:
             print(thread, file=log)
         if "HOLD" in prompt:
@@ -101,6 +106,9 @@ elif args[0] == "exec":
             child.wait()
         message = "verified " + prompt
         if "VERIFY_M2" in prompt:
+            if "DLL_INIT_FAILURE" in prompt:
+                emit({"type":"item.completed","item":{"type":"command_execution",
+                      "exit_code":-1073741502,"aggregated_output":"","status":"failed"}})
             assert subprocess.run([os.environ["AUTODEV_BIN"],"agent","start","worker","--task","illegal",
                                    "--backend-defaults","--prompt","forbidden"]).returncode != 0
             for action in (["desktop","grant","--scope","ui"],["desktop","run","--","anything"],["serve","--desktop"]):
@@ -123,7 +131,8 @@ elif args[0] == "exec":
             review = tool("start","reviewer","--for",worker,"--model","strong","--effort","high","--prompt","review")["id"]
             assert tool("wait","--timeout","15s",review)[0]["Result"]["Review"]["Verdict"] == "PASS"
             if "Mode: develop" in prompt:
-                subprocess.check_output([binary,"git","integrate","--from",worker,"--review",review])
+                subprocess.run([binary,"git","integrate","--from",worker,"--review",review],
+                               check=True, stdout=sys.stderr)
                 message = "DONE\nWorker check and independent review complete."
             for argv in [["remote","list"],["session","record","--kind","acceptance"],
                          ["session","grant-remedy",os.environ["AUTODEV_SESSION"]]]:

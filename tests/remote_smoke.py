@@ -652,15 +652,28 @@ def test_remote(binary):
                 assert failed["Status"]=="failed" and "source changed" in failed["Issue"],failed
                 remote("confirm",task,local,ok=False)
                 assert count()==before+2
+                if windows:
+                    remote("reply",task,"dll","VERIFY_M2 DLL_INIT_FAILURE","--mode","verify")
+                    blocked = wait_for("remote:"+task)[0]["Last"]
+                    assert blocked["Status"]=="finished" and blocked["Message"].startswith("DONE"),blocked
+                    assert blocked["Outcome"]=="blocked" and "0xC0000142" in blocked["Issue"],blocked
+                    remote("confirm",task,local,ok=False)
                 remote("reply",task,"inspect","VERIFY_M2","--mode","verify")
                 inspected = wait_for("remote:"+task)[0]["Last"]
                 assert inspected["Outcome"]=="done" and candidate in inspected["Message"]
+                if windows:
+                    assert inspected["Thread"]==blocked["Thread"] and inspected["Run"]!=blocked["Run"],inspected
                 denied=remote("desktop",task,"ui","ended")
                 assert denied["Conclusion"]=="PENDING" and "grant" in denied["Reason"],denied
                 assert (other/"actions").read_text().splitlines()[-1]=="desktop"
                 task = "platform"
-                remote("reply",task,"defect","test","--base",candidate,"--mode","verify","--check","bad")
-                assert wait_for("remote:"+task)[0]["Last"]["Status"]=="failed"
+                submitted = remote("reply",task,"defect","test","--base",candidate,"--mode","verify","--check","bad")
+                waited = wait_for("remote:"+task)
+                timed_out = isinstance(waited, dict) and waited.get("timed_out")
+                defect = submitted["last"] if timed_out else waited[0]["Last"]
+                assert not timed_out and defect.get("Status")=="failed" and "source changed" in (defect.get("Issue") or ""), {
+                    "timed_out": timed_out, "Status": defect.get("Status"),
+                    "Issue": defect.get("Issue"), "Run": defect.get("Run")}
                 repair = ("reply",task,"repair","TOOLS REPAIR","--base",candidate,"--mode","develop")
                 remote(*repair)
                 corrected = wait_for("remote:"+task)[0]["Last"]

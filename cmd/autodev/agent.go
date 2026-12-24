@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -590,7 +591,7 @@ func startAgent(dir string, s Session, operation, key string, o agentOptions) er
 	}
 	slot, err := acquireSlot(r.Role, project.Common, limit, maximum)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s slot: %w", r.Role, err)
 	}
 	defer slot.Close()
 	if o.image != "" {
@@ -774,6 +775,14 @@ func prepareWorker(dir string, s Session, project Project, r *Run, o agentOption
 		if r.Resume != "" {
 			return "", errors.New("the original worktree is unavailable; use a new task based on the applicable result")
 		}
+		if runtime.GOOS == "windows" && s.DelegationMode == "develop" {
+			if o.fix || o.remedy != "" {
+				return "", errors.New("inspect missing Worker tree; retry an unstarted task without --fix or --remedy")
+			}
+			if err := checkUnstartedWorker(dir, s, newTask); err != nil {
+				return "", err
+			}
+		}
 		revision := o.base
 		if revision == "" {
 			revision = "HEAD"
@@ -783,6 +792,9 @@ func prepareWorker(dir string, s Session, project Project, r *Run, o agentOption
 			return "", err
 		}
 	} else if newTask {
+		if runtime.GOOS == "windows" && s.DelegationMode == "develop" {
+			return "", errors.New("missing task binding for existing Worker tree")
+		}
 		// Older sessions can have a primary tree from a failed launch.
 		if r.Repo != "" {
 			return "", errors.New("existing unbound worktree belongs to the initial repository")

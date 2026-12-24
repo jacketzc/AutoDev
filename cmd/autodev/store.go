@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -384,11 +385,17 @@ func roleEnv(role, dir, bin string) []string {
 	var env []string
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
+		}
 		switch key {
-		case "AUTODEV_ROLE", "AUTODEV_SESSION", "AUTODEV_BIN":
+		case "AUTODEV_ROLE", "AUTODEV_SESSION", "AUTODEV_BIN", "AUTODEV_DATA_ROOT", "AUTODEV_CONFIG_ROOT":
 		default:
 			env = append(env, item)
 		}
+	}
+	if runtime.GOOS == "windows" {
+		env = append(env, "AUTODEV_DATA_ROOT="+dataRoot(), "AUTODEV_CONFIG_ROOT="+configRoot())
 	}
 	return append(env, "AUTODEV_ROLE="+role, "AUTODEV_SESSION="+filepath.Base(dir), "AUTODEV_BIN="+bin)
 }

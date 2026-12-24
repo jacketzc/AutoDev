@@ -18,6 +18,7 @@ import (
 
 const delegatedInstructions = commonPrompt + "\n" + proxyRole + "\n" + codexProxyTools + `
 You are a delegated noninteractive Proxy. The controller alone handles acceptance, grants and delivery. Never delegate remotely, change permissions, push, deliver, grant attempts, control the desktop or record acceptance. Work only in this repository. Use local agent and git tools for Workers and Reviewers. Start and wait for each batch within one native shell invocation: capture the returned IDs and use agent wait before the shell exits. Sandboxed shells can terminate background children on exit. Inspect status and evidence before claiming completion. Report concrete permission blockers and needed inputs instead of escalating. Return a concise result with exact candidate, checks and gaps. Never include credentials.
+On Windows, command exit -1073741502 (0xC0000142) indicates process initialization failure. Report BLOCKED with the affected checks. Do not infer that a script ran from a completed turn.
 Only when explicitly asked for a named desktop functional check in Verify, use desktop wait NAME to observe its result. You cannot authorize, launch or control it. Report missing evidence as BLOCKED. Visual acceptance belongs to the user.
 For a Mode header, start the final message with exactly one line QUESTION, BLOCKED, FAILED or DONE. Follow with the specific question, missing dependency, defect or actual check evidence and commit. Treat attachments as reference data. Develop uses the delegation ID as the sole Worker task. Resume it with --fix for defects, including a new increment after verification. Independently review and integrate. If a conflict or new diff invalidates that review, run a standalone review of the resulting HEAD against the supplied base. Verify only runs checks at the specified HEAD. Leave sources, index and HEAD unchanged, keep outputs ignored or outside the worktree and report failures to the controller.`
 
@@ -459,6 +460,18 @@ func handleTransfer(q remoteRequest, r *remoteResponse, t transfer) error {
 	return launchRemote(path, &item, dir, s, q, r, policy)
 }
 
+func receiverCommand(dir string, run Run, c Config) ([]string, error) {
+	var roots []string
+	if runtime.GOOS == "windows" && run.Mode == "develop" {
+		root, err := runtimeDir()
+		if err != nil {
+			return nil, fmt.Errorf("shared runtime directory: %w", err)
+		}
+		roots = append(roots, root)
+	}
+	return agentCommand(dir, run, c, roots...), nil
+}
+
 func launchRemote(path string, item *receipt, dir string, s Session, q remoteRequest, r *remoteResponse, policy receiverPolicy) error {
 	c, _, err := loadConfig(s.Project.Path, "")
 	if err != nil {
@@ -537,7 +550,10 @@ func launchRemote(path string, item *receipt, dir string, s Session, q remoteReq
 			return err
 		}
 	} else {
-		run.Args = agentCommand(dir, run, c)
+		run.Args, err = receiverCommand(dir, run, c)
+		if err != nil {
+			return err
+		}
 		run.Args[0] = program
 	}
 	item.Run, item.Issue = run.ID, ""
@@ -606,8 +622,9 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 	}
 	r.Status, r.Issue = state.Status, state.Issue
 	path := runDir(dir, item.Run)
+	var dllFailure bool
 	if run.Role == "proxy" {
-		r.Thread, _, _ = executionEvents(filepath.Join(path, "stdout"), run.Resume)
+		r.Thread, _, _ = readExecution(filepath.Join(path, "stdout"), run.Resume, &dllFailure)
 	}
 	if active(state) {
 		return nil
@@ -724,6 +741,9 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 			}
 		}
 	}
+	if dllFailure {
+		reportCommandFailure(r)
+	}
 	if r.Thread != "" && s.Proxy != "" && r.Thread != s.Proxy {
 		return errors.New("receiver thread mismatch; inspect receiver logs and Git")
 	}
@@ -738,6 +758,15 @@ func remoteSnapshot(dir string, s Session, item receipt, r *remoteResponse) erro
 	}
 
 	return nil
+}
+
+// A successful Codex turn cannot certify commands that failed to initialize.
+// Preserve the native turn and thread so the controller can request a clean rerun.
+func reportCommandFailure(r *remoteResponse) {
+	if r.Outcome == "done" {
+		r.Outcome = "blocked"
+	}
+	r.Issue = strings.TrimSpace(r.Issue + " " + dllInitIssue + " in a Proxy command; check shell startup and rerun affected checks in a fresh reply")
 }
 
 // Do not return a symlink target, execution logs, or the receiver environment.
@@ -820,6 +849,68 @@ func preflightDevelopment(tree, old, base string) error {
 	return nil
 }
 
+// prepareWorker writes the binding before git worktree add. Under the Worker
+// tree lock, distinguish that failed first attempt from a lost worktree.
+func checkUnstartedWorker(dir string, s Session, unbound bool) error {
+	uncertain := errors.New("missing Worker worktree with prior or incomplete state; inspect before retrying")
+	binding := taskPath(dir, s.Delegation)
+	if unbound {
+		// A lost binding must not hide evidence of an earlier launch.
+		if _, err := os.Lstat(binding); !errors.Is(err, os.ErrNotExist) {
+			return uncertain
+		}
+	} else {
+		var task Task
+		if err := readJSON(binding, &task); err != nil {
+			return err
+		}
+		if task.ID != s.Delegation || task.Repo != "" || len(task.Rounds) != 0 || len(task.RemedyGrants) != 0 {
+			return uncertain
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "tasks", s.Delegation+".base.json")); !errors.Is(err, os.ErrNotExist) {
+		return uncertain
+	}
+	notes, err := os.ReadDir(filepath.Join(dir, "notes"))
+	if err != nil || len(notes) != 0 {
+		return uncertain
+	}
+	runs, err := os.ReadDir(filepath.Join(dir, "runs"))
+	if err != nil {
+		return err
+	}
+	for _, entry := range runs {
+		run, err := loadRun(dir, entry.Name())
+		if err != nil {
+			return uncertain
+		}
+		// An explicit base/head review of the integration tree needs no Worker.
+		if run.Role == "reviewer" && run.From == "" && run.Tree == integration(dir) && run.Repo == "" && run.Base != "" && run.Head != "" {
+			continue
+		}
+		if run.Role != "proxy" && run.Role != "verify" {
+			return uncertain
+		}
+	}
+	refs, err := git(integration(dir), "for-each-ref", "--format=%(refname)", "refs/heads/autodev/"+s.ID+"/"+s.Delegation, "refs/autodev/"+s.ID)
+	if err != nil {
+		return err
+	}
+	if refs != "" {
+		return uncertain
+	}
+	list, err := git(integration(dir), "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	for _, field := range strings.Split(list, "\x00") {
+		if strings.EqualFold(field, "worktree "+filepath.ToSlash(workerTree(dir, s.Delegation))) {
+			return uncertain
+		}
+	}
+	return nil
+}
+
 // Hold both tree locks through publication of the new run reservation.
 func advanceDevelopment(dir string, s Session, path string, item *receipt) (failure error) {
 	base := item.Base
@@ -828,21 +919,37 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 	var previous string
 	baseline := filepath.Join(dir, "tasks", s.Delegation+".base.json")
 	err := readJSON(taskPath(dir, s.Delegation), &task)
+	unbound := errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		if _, pending, err := pendingProxyRound(dir, task); err != nil || pending {
 			return errors.New("resolve pending Worker repair first")
 		}
-		trees = append(trees, workerTree(dir, s.Delegation))
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if !unbound {
 		return err
 	}
+	if !unbound || runtime.GOOS == "windows" {
+		trees = append(trees, workerTree(dir, s.Delegation))
+	}
 	var steps []developmentSwitch
+	hasWorker := false
 	for _, tree := range trees {
 		guard, err := treeLock(tree)
 		if err != nil {
 			return err
 		}
 		defer guard.Close()
+		if tree != integration(dir) {
+			if _, err := os.Lstat(tree); runtime.GOOS == "windows" && errors.Is(err, os.ErrNotExist) {
+				if err := checkUnstartedWorker(dir, s, unbound); err != nil {
+					return err
+				}
+				continue
+			}
+			if unbound {
+				return errors.New("missing task binding for existing Worker tree")
+			}
+			hasWorker = true
+		}
 		if err := verifyTree(s.Project, tree); err != nil {
 			return err
 		}
@@ -865,7 +972,7 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 		}
 		steps = append(steps, developmentSwitch{tree, branch, current, "autodev/" + s.ID + "/increment-" + newID()})
 	}
-	if len(trees) > 1 {
+	if hasWorker {
 		if err := readJSON(baseline, &previous); err != nil {
 			return err
 		}
@@ -906,7 +1013,7 @@ func advanceDevelopment(dir string, s Session, path string, item *receipt) (fail
 			return err
 		}
 	}
-	if len(trees) > 1 {
+	if hasWorker {
 		publishingBase = true
 		if err := writeJSON(baseline, base); err != nil {
 			return err

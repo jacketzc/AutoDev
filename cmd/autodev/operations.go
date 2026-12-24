@@ -176,7 +176,9 @@ func integrateCommand(dir string, s Session, args []string) error {
 		}
 	}
 	if *resolved == "" && !ancestor(tree, target, old) {
-		merges, err := git(tree, "rev-list", "--merges", r.Base+".."+target)
+		// Without the terminator Git can stat the revision range as a path,
+		// exceeding MAX_PATH in a nested Windows receiver worktree.
+		merges, err := git(tree, "rev-list", "--merges", r.Base+".."+target, "--")
 		if err != nil {
 			return err
 		}
@@ -186,7 +188,7 @@ func integrateCommand(dir string, s Session, args []string) error {
 		if err := note(dir, Note{Repo: r.Repo, Kind: "integration_started", Task: r.Task, Run: r.ID, Commit: old, Text: target}); err != nil {
 			return err
 		}
-		if _, err := git(tree, "cherry-pick", "-x", r.Base+".."+target); err != nil {
+		if _, err := git(tree, "cherry-pick", "-x", r.Base+".."+target, "--"); err != nil {
 			return fmt.Errorf("%w; inspect and resolve the native Git state in %s", err, tree)
 		}
 	}
