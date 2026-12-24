@@ -52,6 +52,28 @@ func TestReceiverBindingRetry(t *testing.T) {
 				_, err := prepareWorker(dir, s, project, &run, agentOptions{prompt: task.Prompt})
 				must(err)
 				must(os.Remove(binding))
+				path := filepath.Join(dir, "receipt.json")
+				item := receipt{Base: next, DevelopBase: project.Base, Run: newID()}
+				must(writeJSON(path, item))
+				beforeReceipt, err := os.ReadFile(path)
+				must(err)
+				beforeBase, err := os.ReadFile(baseline)
+				must(err)
+				if err := advanceDevelopment(dir, s, path, &item); err == nil || item.DevelopBase != project.Base {
+					t.Fatal("advanced an unbound existing tree")
+				}
+				afterReceipt, err := os.ReadFile(path)
+				must(err)
+				afterBase, err := os.ReadFile(baseline)
+				must(err)
+				if string(beforeReceipt) != string(afterReceipt) || string(beforeBase) != string(afterBase) {
+					t.Fatal("modified receipt or base")
+				}
+				for _, worktree := range []string{integration(dir), tree} {
+					if dshTestGit(t, worktree, "rev-parse", "HEAD") != project.Base {
+						t.Fatal("HEAD changed", worktree)
+					}
+				}
 				if _, err := prepareWorker(dir, s, project, &run, agentOptions{fix: true}); err == nil {
 					t.Error("rebound an existing Worker")
 				}

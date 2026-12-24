@@ -667,8 +667,13 @@ def test_remote(binary):
                 assert denied["Conclusion"]=="PENDING" and "grant" in denied["Reason"],denied
                 assert (other/"actions").read_text().splitlines()[-1]=="desktop"
                 task = "platform"
-                remote("reply",task,"defect","test","--base",candidate,"--mode","verify","--check","bad")
-                assert wait_for("remote:"+task)[0]["Last"]["Status"]=="failed"
+                submitted = remote("reply",task,"defect","test","--base",candidate,"--mode","verify","--check","bad")
+                waited = wait_for("remote:"+task)
+                timed_out = isinstance(waited, dict) and waited.get("timed_out")
+                defect = submitted["last"] if timed_out else waited[0]["Last"]
+                assert not timed_out and defect.get("Status")=="failed" and "source changed" in (defect.get("Issue") or ""), {
+                    "timed_out": timed_out, "Status": defect.get("Status"),
+                    "Issue": defect.get("Issue"), "Run": defect.get("Run")}
                 repair = ("reply",task,"repair","TOOLS REPAIR","--base",candidate,"--mode","develop")
                 remote(*repair)
                 corrected = wait_for("remote:"+task)[0]["Last"]
