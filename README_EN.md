@@ -25,6 +25,21 @@ Downloads and release notes are available on the releases page. [GitHub Release]
 - **Independent review and bounded fixes** use read-only Reviewers on pinned commits. Fix limits apply per task, so independent work can continue when one task pauses.
 - **Local previews and human acceptance** use the project's own commands to launch CLI, web, or desktop candidates, with feedback in the same session.
 
+## Case study — Qinghe Clinic appointment booking
+
+Both runs started at commit `21b8180`, which contained only the [original prompt in Chinese](docs/assets/qinghe/init.txt). Each produced a mobile-first web app with zero third-party dependencies. Both passed the same patient journey. A patient booked the last slot, refreshed the page, found the booking, confirmed the slot was full, then cancelled and verified that the slot reopened.
+
+| From Worker launch to end of verification | 10 Workers with the Proxy contributing code | 1 Worker and 1 Reviewer |
+| --- | ---: | ---: |
+| Elapsed time | **9m 47s** | 43m 33s |
+| Total tokens including cached input | 4,317,196 | 13,248,430 |
+| Uncached input + output | 239,747 | 328,497 |
+| Independent review | None | 7m 44s across two reviews |
+
+The parallel run took **33m 46s less** and used **67.4% fewer total tokens**. The models, Proxy responsibilities and test coverage differed. The single-Worker run also reused the prior Proxy conversation. The Proxy accounted for 83.5% of the token difference. These two runs cannot isolate the effect of Worker count or establish proportional cost savings.
+
+[Compare screenshots and review findings](#qinghe-clinic-homepages) · [Full HTML report in Chinese](docs/assets/qinghe/Qinghe-AutoDev.html) (download and open in a browser)
+
 ## Quick start
 
 ### Set up AutoDev with an agent
@@ -209,6 +224,18 @@ Type `revoke` or `quit` at the receiver. Temporary grants cover one execution. S
 Preview `autodev clean SESSION_ID` before `autodev clean --apply SESSION_ID`. Remote removal requires `"CleanWorkers":true` in receiver.json and an idle, unchanged Worker integrated at both ends. To roll back, run `autodev stop SESSION_ID`, confirm every stop, quit the receiver and restore the previous PATH and policy. See the [native acceptance procedure](docs/M3.md).
 
 ## Demo
+
+### Qinghe Clinic homepages
+
+| Parallel, final | Single Worker, first draft | Single Worker, final |
+| --- | --- | --- |
+| ![Parallel homepage](docs/assets/qinghe/parallel.png) | ![Cropped illustration in the first draft](docs/assets/qinghe/single-first.png) | ![Full illustration and both clinic options visible together](docs/assets/qinghe/single-final.png) |
+
+Screenshots were taken in headless Edge at 390 CSS pixels wide. Both previews were reachable via the LAN address from the host machine. Neither was tested on a physical phone.
+
+The parallel build passed five Node.js tests and the end-to-end browser flow. Independent review of the single-Worker build found issues when two tabs competed for the last slot and when one tab cancelled a booking in another. After fixes, the build passed five Edge tests. The second review flagged one remaining issue. Opening “My appointments” while a write is pending may show stale data until the patient reopens the list.
+
+### CLI demo
 
 ![AutoDev live development demo](docs/assets/demo.gif)
 
