@@ -25,6 +25,21 @@
 - **独立审查与有上限的返工**。只读 Reviewer 审查指定提交，Proxy 按任务累计返工轮次，并可在某项任务暂停后继续处理无关工作。
 - **本地候选与人工验收**。使用项目自己的命令启动 CLI、Web 或桌面候选，通过同一会话反馈。
 
+## 实测案例：青禾诊所预约挂号
+
+两组都从仅含 [同一份提示词](docs/assets/qinghe/init.txt) 的提交 `21b8180` 开始，分别开发零第三方依赖的移动端预约网页。两版都跑通了同一条患者流程：预约最后一个名额，刷新后查看记录，确认时段已满，再取消预约并确认名额恢复。
+
+| 从 Worker 启动到验证结束 | 10 个 Worker，Proxy 参与开发 | 1 个 Worker，1 个 Reviewer |
+| --- | ---: | ---: |
+| 耗时 | **9 分 47 秒** | 43 分 33 秒 |
+| 总 Token（含缓存命中） | 4,317,196 | 13,248,430 |
+| 未缓存输入 + 输出 | 239,747 | 328,497 |
+| 独立审查 | 未安排 | 初审和复审共 7 分 44 秒 |
+
+这次并行组少用 **33 分 46 秒**，总 Token 少 **67.4%**。两组使用的模型、Proxy 分工和测试范围不同，单 Worker 组还沿用了上一轮的 Proxy 对话。总 Token 差额的 83.5% 来自 Proxy。仅凭这两次运行，无法推算增加 Worker 数量能提速多少，也不能把 Token 降幅直接换算成费用降幅。
+
+[查看两版首页与审查发现](#青禾诊所的两版首页) · [完整 HTML 报告](docs/assets/qinghe/Qinghe-AutoDev.html)（下载后在浏览器中打开）
+
 ## 快速开始
 
 ### 让 Agent 帮你安装和配置
@@ -284,6 +299,18 @@ autodev remote confirm ui42 "$local_run"
 恢复使用 `autodev resume SESSION_ID`。先 `autodev clean SESSION_ID` 预览，确认后才用 `autodev clean --apply SESSION_ID`。回退时先 `autodev stop SESSION_ID` 并核实所有节点已停止，再退出接收端、恢复旧 PATH 和用户策略。[两端命令、证据边界及真机验收](docs/M3.md)
 
 ## 演示
+
+### 青禾诊所的两版首页
+
+| 并行组完成版 | 单 Worker 组首版 | 单 Worker 组完成版 |
+| --- | --- | --- |
+| ![并行组首页](docs/assets/qinghe/parallel.png) | ![首版主图被裁切](docs/assets/qinghe/single-first.png) | ![返工后插画完整，两个门诊入口同屏可见](docs/assets/qinghe/single-final.png) |
+
+截图来自宽 390 CSS 像素的无头 Edge。两版均在本机通过局域网地址访问，未用实体手机验证。
+
+并行组通过了 5 项 Node.js 测试和浏览器全流程验证。单 Worker 组的独立审查发现了跨标签页争抢最后一个名额和取消后状态同步的问题。修复后通过了 5 项 Edge 测试，复审仍提示一处限制：写入完成前切到「我的预约」，列表可能暂时显示旧状态，重新进入即可更新。
+
+### 命令行协作演示
 
 ![AutoDev 真实开发演示](docs/assets/demo.gif)
 
